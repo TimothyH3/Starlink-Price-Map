@@ -17,7 +17,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: resolve(__dirname, 'index.html'),
-        map: resolve(__dirname, 'starlink-surcharge-map/index.html')
+        map: resolve(__dirname, 'starlink-map/index.html')
       }
     }
   }

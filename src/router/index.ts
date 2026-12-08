@@ -3,8 +3,8 @@ import StarlinkMap from '../views/StarlinkMap.vue';
 
 const routes: Array<RouteRecordRaw> = [
   {
-    path: '/starlink-surcharge-map',
-    alias: ['/StarlinkSurchargeMap', '/starlink-map'],
+    path: '/starlink-map',
+    alias: ['/starlink-surcharge-map', '/StarlinkSurchargeMap'],
     name: 'StarlinkSurchargeMap',
     component: StarlinkMap,
     meta: {
@@ -14,12 +14,12 @@ const routes: Array<RouteRecordRaw> = [
   },
   {
     path: '/',
-    redirect: '/starlink-surcharge-map'
+    redirect: '/starlink-map'
   },
   // Catch-all route to redirect back to map
   {
     path: '/:pathMatch(.*)*',
-    redirect: '/starlink-surcharge-map'
+    redirect: '/starlink-map'
   }
 ];
 

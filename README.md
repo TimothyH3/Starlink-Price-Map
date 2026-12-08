@@ -26,10 +26,10 @@
   <p align="center">
     Geospatial map tracking Starlink Residential monthly service costs, regional pricing tiers, and demand surcharges across the United States.
     <br />
-    <a href="https://tjhansen.net/starlink-surcharge-map"><strong>Explore the map »</strong></a>
+    <a href="https://tjhansen.net/starlink-map"><strong>Explore the map »</strong></a>
     <br />
     <br />
-    <a href="https://tjhansen.net/starlink-surcharge-map">View Live Demo</a>
+    <a href="https://tjhansen.net/starlink-map">View Live Demo</a>
     &middot;
     <a href="https://github.com/TimothyH3/Starlink-Price-Map/issues">Report Bug</a>
     &middot;
@@ -193,7 +193,7 @@ See the [open issues](https://github.com/TimothyH3/Starlink-Price-Map/issues) fo
 Timothy Hansen - [@TimothyH3](https://github.com/TimothyH3)
 
 Project Link: [https://github.com/TimothyH3/Starlink-Price-Map](https://github.com/TimothyH3/Starlink-Price-Map)  
-Live Tool: [https://tjhansen.net/starlink-surcharge-map](https://tjhansen.net/starlink-surcharge-map)
+Live Tool: [https://tjhansen.net/starlink-map](https://tjhansen.net/starlink-map)
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

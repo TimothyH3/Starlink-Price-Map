@@ -2,7 +2,7 @@
   "name": "starlink-high-demand-location-map",
   "version": "1.0.0",
   "description": "Interactive real-time map application tracking Starlink High-Demand Congestion Surcharges across the United States",
-  "main": "starlink-surcharge-map/index.html",
+  "main": "starlink-map/index.html",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

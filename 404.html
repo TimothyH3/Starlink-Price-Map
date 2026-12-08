@@ -11,11 +11,11 @@
       // into just a query string, and then redirects the browser
       // to the new url with only a query string and hash fragment.
       
-      // If path starts with /starlink-surcharge-map or /StarlinkSurchargeMap,
+      // If path starts with /starlink-map, /starlink-surcharge-map, or /StarlinkSurchargeMap,
       // redirect directly to the dedicated subpage.
       var p = window.location.pathname;
-      if (p.toLowerCase().indexOf('/starlinksurchargemap') !== -1 || p.toLowerCase().indexOf('/starlink-surcharge-map') !== -1) {
-        window.location.replace('/starlink-surcharge-map/' + window.location.search + window.location.hash);
+      if (p.toLowerCase().indexOf('/starlink-map') !== -1 || p.toLowerCase().indexOf('/starlinksurchargemap') !== -1 || p.toLowerCase().indexOf('/starlink-surcharge-map') !== -1) {
+        window.location.replace('/starlink-map/' + window.location.search + window.location.hash);
       } else {
         // Standard SPA redirect for tjhansen.net (custom domain = 0 path segments to keep)
         var pathSegmentsToKeep = 0;
@@ -31,7 +31,7 @@
     </script>
   </head>
   <body>
-    <p>Redirecting to <a href="/starlink-surcharge-map">Starlink High-Demand Surcharge Map</a>...</p>
+    <p>Redirecting to <a href="/starlink-map">Starlink Price Map</a>...</p>
   </body>
 </html>
 
