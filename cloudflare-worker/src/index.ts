@@ -236,15 +236,24 @@ export default {
         const body = await request.json() as any;
         const records = Array.isArray(body) ? body : (body.records || [body]);
         let savedCount = 0;
+        const errors: string[] = [];
         for (const rec of records) {
           if (typeof rec.lat === 'number' && typeof rec.lng === 'number') {
-            await saveToSupabase(env, rec, supabaseKey);
-            savedCount++;
+            const saveRes = await saveToSupabase(env, rec, supabaseKey);
+            if (saveRes.ok) {
+              savedCount++;
+            } else if (saveRes.error) {
+              errors.push(saveRes.error);
+            }
           }
         }
         return new Response(
-          JSON.stringify({ success: true, count: savedCount }),
-          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          JSON.stringify({
+            success: errors.length === 0,
+            count: savedCount,
+            ...(errors.length > 0 ? { errors } : {})
+          }),
+          { status: errors.length > 0 && savedCount === 0 ? 502 : 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       } catch (err: any) {
         return new Response(
@@ -258,14 +267,15 @@ export default {
     if (pathname === '/api/cron-tick' || pathname === '/cron-tick') {
       try {
         const tickResult = await runScheduledSampling(env);
+        const hasDbFailure = tickResult.db_errors.length > 0 && tickResult.saved_count === 0;
         return new Response(
           JSON.stringify({
-            status: 'ok',
+            status: tickResult.db_errors.length > 0 ? 'error' : 'ok',
             type: 'manual_cron_trigger',
             timestamp: new Date().toISOString(),
             ...tickResult
           }),
-          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          { status: hasDbFailure ? 502 : 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       } catch (err: any) {
         return new Response(
@@ -468,17 +478,28 @@ export default {
    * Runs automatically every 10 minutes on Cloudflare's edge isolates.
    */
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runScheduledSampling(env));
+    ctx.waitUntil((async () => {
+      const res = await runScheduledSampling(env);
+      if (res.db_errors.length > 0) {
+        console.error('[Cron Trigger] Database write errors detected:', JSON.stringify(res.db_errors));
+      }
+    })());
   }
 };
 
 /**
  * Executes a deterministic scheduled sampling step across the Continental US
  */
-async function runScheduledSampling(env: Env): Promise<{ sampled: any[]; message: string }> {
+async function runScheduledSampling(env: Env): Promise<{
+  sampled: any[];
+  saved_count: number;
+  db_errors: string[];
+  heartbeat_ok?: boolean;
+  message: string;
+}> {
   const supabaseKey = env.SUPABASE_SERVICE_ROLE_KEY || '';
   if (!env.SUPABASE_URL || !supabaseKey) {
-    return { sampled: [], message: 'Supabase credentials missing' };
+    return { sampled: [], saved_count: 0, db_errors: ['Supabase credentials missing'], message: 'Supabase credentials missing' };
   }
 
   // Deterministic 10-minute tick index ensures seamless progression without external DB state
@@ -492,6 +513,8 @@ async function runScheduledSampling(env: Env): Promise<{ sampled: any[]; message
 
   const targetsToProbe = [target, secondaryTarget];
   const results: any[] = [];
+  const dbErrors: string[] = [];
+  let savedCount = 0;
 
   for (const t of targetsToProbe) {
     // Water gatekeeper: Skip coordinates inside Great Lakes or ocean
@@ -505,14 +528,20 @@ async function runScheduledSampling(env: Env): Promise<{ sampled: any[]; message
       const liveRes = await probeStarlinkLive(t.lat, t.lng, starlinkVerifyUrl);
       if (liveRes && liveRes.source === 'verified_live') {
         liveRes.source = 'cron_worker';
-        await saveToSupabase(env, liveRes, supabaseKey);
+        const saveRes = await saveToSupabase(env, liveRes, supabaseKey);
+        if (saveRes.ok) {
+          savedCount++;
+        } else if (saveRes.error) {
+          dbErrors.push(`${t.name}: ${saveRes.error}`);
+        }
         results.push({
           target: t.name,
           lat: t.lat,
           lng: t.lng,
           total_monthly_fee: liveRes.total_monthly_fee,
           status: liveRes.status,
-          location_name: liveRes.location_name
+          location_name: liveRes.location_name,
+          saved: saveRes.ok
         });
       }
     } catch (err: any) {
@@ -520,9 +549,21 @@ async function runScheduledSampling(env: Env): Promise<{ sampled: any[]; message
     }
   }
 
+  // Invalidate edge cache if new points were stored; otherwise issue a tiny 1-row read
+  // so Supabase still registers real PostgreSQL table activity even if upserts/probes fail.
+  let heartbeatOk: boolean | undefined;
+  if (savedCount > 0) {
+    lastMacroCalcTime = 0;
+  } else {
+    heartbeatOk = await pingSupabaseTable(env, supabaseKey);
+  }
+
   return {
     sampled: results,
-    message: `Cron tick completed. Probed ${results.length}/${targetsToProbe.length} targets successfully.`
+    saved_count: savedCount,
+    db_errors: dbErrors,
+    ...(heartbeatOk !== undefined ? { heartbeat_ok: heartbeatOk } : {}),
+    message: `Cron tick completed. Probed ${results.length}/${targetsToProbe.length} targets, saved ${savedCount} to Supabase.`
   };
 }
 
@@ -801,8 +842,10 @@ async function saveToSupabase(
   env: Env,
   result: ServiceCostResult,
   apiKey: string
-): Promise<void> {
-  if (!env.SUPABASE_URL || !apiKey) return;
+): Promise<{ ok: boolean; status?: number; error?: string }> {
+  if (!env.SUPABASE_URL || !apiKey) {
+    return { ok: false, error: 'Missing Supabase credentials' };
+  }
 
   const rpcUrl = `${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/rpc/upsert_starlink_surcharge`;
   const payload = {
@@ -832,9 +875,32 @@ async function saveToSupabase(
     if (!resp.ok) {
       const errText = await resp.text();
       console.warn('Supabase upsert warning:', resp.status, errText);
+      return { ok: false, status: resp.status, error: `HTTP ${resp.status}: ${errText}` };
     }
-  } catch (err) {
+    return { ok: true, status: resp.status };
+  } catch (err: any) {
     console.error('Error saving to Supabase:', err);
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+/**
+ * Issues a lightweight 1-row PostgREST query to keep Supabase active if a cron batch writes 0 rows
+ */
+async function pingSupabaseTable(env: Env, apiKey: string): Promise<boolean> {
+  if (!env.SUPABASE_URL || !apiKey) return false;
+  try {
+    const url = `${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/starlink_surcharges?select=id&limit=1`;
+    const resp = await fetch(url, {
+      headers: {
+        'apikey': apiKey,
+        'Authorization': `Bearer ${apiKey}`
+      }
+    });
+    return resp.ok;
+  } catch (err) {
+    console.warn('Supabase keep-alive heartbeat failed:', err);
+    return false;
   }
 }
 

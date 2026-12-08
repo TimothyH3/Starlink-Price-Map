@@ -17,6 +17,23 @@
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
+-- FIX 0: ENSURE REQUIRED SCHEMA COLUMNS EXIST BEFORE FUNCTION UPDATES
+-- ----------------------------------------------------------------------------
+-- Adds last_checked if the table was created before commit 2526d32 without
+-- re-running the ALTER TABLE migration from schema.sql.
+
+ALTER TABLE public.starlink_surcharges
+    ADD COLUMN IF NOT EXISTS last_checked TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+UPDATE public.starlink_surcharges
+SET last_checked = sampled_at
+WHERE last_checked IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_starlink_surcharges_last_checked
+    ON public.starlink_surcharges (last_checked DESC);
+
+
+-- ----------------------------------------------------------------------------
 -- FIX 1: FUNCTION SEARCH PATH MUTABLE & WRITE RESTRICTION
 -- (upsert_starlink_surcharge)
 -- ----------------------------------------------------------------------------

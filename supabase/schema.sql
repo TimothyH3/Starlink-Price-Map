@@ -8,19 +8,6 @@
 CREATE SCHEMA IF NOT EXISTS extensions;
 CREATE EXTENSION IF NOT EXISTS postgis WITH SCHEMA extensions;
 
--- Ensure public.spatial_ref_sys has RLS enabled if postgis was previously installed in public
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM information_schema.tables 
-        WHERE table_schema = 'public' AND table_name = 'spatial_ref_sys'
-    ) THEN
-        EXECUTE 'ALTER TABLE public.spatial_ref_sys ENABLE ROW LEVEL SECURITY';
-        EXECUTE 'DROP POLICY IF EXISTS "Allow public read-only on spatial_ref_sys" ON public.spatial_ref_sys';
-        EXECUTE 'CREATE POLICY "Allow public read-only on spatial_ref_sys" ON public.spatial_ref_sys FOR SELECT TO public USING (true)';
-    END IF;
-END $$;
-
 GRANT USAGE ON SCHEMA extensions TO anon, authenticated, service_role;
 
 -- 2. Create starlink_surcharges Table
