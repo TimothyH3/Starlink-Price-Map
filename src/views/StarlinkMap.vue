@@ -1,5 +1,5 @@
 <template>
-  <div class="starlink-map-container" :class="{ 'sidebar-collapsed': isSidebarCollapsed }">
+  <div class="starlink-map-container" :data-theme="themeMode" :class="{ 'sidebar-collapsed': isSidebarCollapsed }">
     <!-- Ambient Atmospheric Glows -->
     <div class="ambient-glow" aria-hidden="true"></div>
     <div class="ambient-glow glow-secondary" aria-hidden="true"></div>
@@ -47,6 +47,35 @@
 
       <!-- Quick Action Controls -->
       <div class="hud-controls">
+        <button
+          @click="toggleTheme"
+          class="theme-switch"
+          role="switch"
+          :aria-checked="themeMode === 'dark' ? 'true' : 'false'"
+          aria-label="Toggle color theme (Light / Dark)"
+          :title="`Switch to ${themeMode === 'dark' ? 'Light' : 'Dark'} Mode`"
+        >
+          <span class="theme-switch-thumb" aria-hidden="true"></span>
+          <span class="theme-switch-icons" aria-hidden="true">
+            <svg class="theme-switch-icon icon-sun" width="12" height="12" viewBox="0 0 24 24" fill="none"
+              stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="5"></circle>
+              <line x1="12" y1="1" x2="12" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="23"></line>
+              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+              <line x1="1" y1="12" x2="3" y2="12"></line>
+              <line x1="21" y1="12" x2="23" y2="12"></line>
+              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+            </svg>
+            <svg class="theme-switch-icon icon-moon" width="12" height="12" viewBox="0 0 24 24" fill="none"
+              stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+          </span>
+        </button>
+
         <button @click="toggleSidebar" class="hud-action-btn font-mono" title="Toggle Telemetry Sidebar">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
@@ -181,17 +210,17 @@
               </div>
               <div class="detail-row">
                 <span class="detail-label">SERVICE PRICE ADJUSTMENT:</span>
-                <span class="detail-value font-sans" :style="{ color: getPointPricing(inspectedLocation).adjustment > 0 ? '#fb923c' : getPointPricing(inspectedLocation).adjustment < 0 ? '#34d399' : '#e2e8f0', fontWeight: '500' }">
+                <span class="detail-value font-sans" :style="{ color: getPointPricing(inspectedLocation).adjustment > 0 ? 'var(--tier-congested, #fb923c)' : getPointPricing(inspectedLocation).adjustment < 0 ? 'var(--tier-discount, #34d399)' : 'var(--text-value, #e2e8f0)', fontWeight: '500' }">
                   {{ isPending(inspectedLocation) ? 'Awaiting check' : getAdjustmentText(inspectedLocation) }}
                 </span>
               </div>
-              <div class="detail-row" style="padding: 5px 0; border-top: 1px dashed rgba(255,255,255,0.12); border-bottom: 1px dashed rgba(255,255,255,0.12); font-weight: 600;">
-                <span class="detail-label" style="color: #ffffff;">TOTAL MONTHLY SERVICE:</span>
-                <span class="detail-value" style="color: #38bdf8; font-size: 0.85rem;">{{ isPending(inspectedLocation) ? 'PENDING' : formatMoney(getPointPricing(inspectedLocation).total) + '/mo' }}</span>
+              <div class="detail-row" style="padding: 5px 0; border-top: 1px dashed var(--border-dashed, rgba(255,255,255,0.12)); border-bottom: 1px dashed var(--border-dashed, rgba(255,255,255,0.12)); font-weight: 600;">
+                <span class="detail-label" style="color: var(--text-primary, #ffffff);">TOTAL MONTHLY SERVICE:</span>
+                <span class="detail-value" style="color: var(--accent, #38bdf8); font-size: 0.85rem;">{{ isPending(inspectedLocation) ? 'PENDING' : formatMoney(getPointPricing(inspectedLocation).total) + '/mo' }}</span>
               </div>
               <div class="detail-row">
                 <span class="detail-label">ONE-TIME SURCHARGE:</span>
-                <span class="detail-value" :style="{ color: (inspectedLocation.surcharge_amount || 0) > 0 ? '#ef4444' : '#34d399' }">{{ isPending(inspectedLocation) ? 'Pending' : ((inspectedLocation.surcharge_amount || 0) > 0 ? '+' + formatMoney(inspectedLocation.surcharge_amount) : '$0') }}</span>
+                <span class="detail-value" :style="{ color: (inspectedLocation.surcharge_amount || 0) > 0 ? 'var(--tier-high, #ef4444)' : 'var(--tier-discount, #34d399)' }">{{ isPending(inspectedLocation) ? 'Pending' : ((inspectedLocation.surcharge_amount || 0) > 0 ? '+' + formatMoney(inspectedLocation.surcharge_amount) : '$0') }}</span>
               </div>
               <div class="detail-row">
                 <span class="detail-label">LOCATION:</span>
@@ -285,8 +314,33 @@ const workerApiUrl = ref(
   'https://starlink-surcharge-worker.starlink-surcharge-map.workers.dev/api/check-fee'
 );
 
+const THEME_STORAGE_KEY = 'portfolio-theme-mode';
+const LOWEST_HEX_ZOOM = 6;
+const ESRI_TILES = {
+  dark: {
+    base: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+    ref: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}'
+  },
+  light: {
+    base: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+    ref: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}'
+  }
+};
+
+function getInitialTheme(): 'light' | 'dark' {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+    if (saved === 'auto' && window.matchMedia) {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+  } catch {}
+  return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+}
+
 // Reactive State
 const mapCanvas = ref<HTMLElement | null>(null);
+const themeMode = ref<'light' | 'dark'>(getInitialTheme());
 const isSidebarCollapsed = ref(false);
 const searchQuery = ref('');
 const searchResults = ref<any[]>([]);
@@ -305,6 +359,8 @@ const stats = reactive({
 
 // Map Engine References
 let mapInstance: any = null;
+let baseTileLayer: any = null;
+let refTileLayer: any = null;
 let markersLayerGroup: any = null;
 let activePinMarker: any = null;
 let activeSelectionHex: any = null;
@@ -677,12 +733,13 @@ async function initMap() {
 
   L.control.zoom({ position: 'bottomright' }).addTo(mapInstance);
 
-  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+  const tileUrls = ESRI_TILES[themeMode.value];
+  baseTileLayer = L.tileLayer(tileUrls.base, {
     attribution: '&copy; Esri &mdash; Esri, DeLorme, NAVTEQ',
     maxZoom: 16
   }).addTo(mapInstance);
 
-  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+  refTileLayer = L.tileLayer(tileUrls.ref, {
     attribution: '',
     maxZoom: 16
   }).addTo(mapInstance);
@@ -919,12 +976,18 @@ function renderMarkers() {
 
   const zoom = mapInstance ? mapInstance.getZoom() : 5;
 
+  function getHexStrokeColor(): string {
+    return themeMode.value === 'light' ? '#1e293b' : '#ffffff';
+  }
+
   function renderMacroHexList(list: MacroHex[]) {
+    const strokeColor = getHexStrokeColor();
+    const strokeOpacity = themeMode.value === 'light' ? 0.50 : 0.70;
     for (const m of list) {
       const hex = L.polygon(m.boundary, {
-        color: '#ffffff',
+        color: strokeColor,
         weight: 1.2,
-        opacity: 0.70,
+        opacity: strokeOpacity,
         fillColor: m.color,
         fillOpacity: 0.60,
         interactive: false,
@@ -948,6 +1011,8 @@ function renderMarkers() {
 
   // Detailed Cells Mode (zoom >= 6, Zero glowing gradients):
   let count = 0;
+  const defaultStroke = getHexStrokeColor();
+  const defaultOpacity = themeMode.value === 'light' ? 0.65 : 0.90;
   for (const cell of uniqueCells) {
     count++;
     const pricing = getPointPricing(cell);
@@ -959,9 +1024,9 @@ function renderMarkers() {
     // Use authentic official Starlink H3 Resolution 5 boundary polygon
     const hexCoords = cell.boundary || getHexagonLatLngs(cell.centerLat, cell.centerLng, 11.35);
     const hex = L.polygon(hexCoords, {
-      color: '#ffffff',
+      color: defaultStroke,
       weight: 1.8,
-      opacity: 0.90,
+      opacity: defaultOpacity,
       fillColor: color,
       fillOpacity: 0.85,
       className: 'starlink-cell-hex'
@@ -985,7 +1050,7 @@ function renderMarkers() {
     hex.on('mouseover', function (this: any) {
       this.setStyle({
         weight: 2.8,
-        color: '#ffffff',
+        color: getHexStrokeColor(),
         opacity: 1.0,
         fillOpacity: 0.98
       });
@@ -994,14 +1059,15 @@ function renderMarkers() {
     hex.on('mouseout', function (this: any) {
       this.setStyle({
         weight: 1.8,
-        color: '#ffffff',
-        opacity: 0.90,
+        color: getHexStrokeColor(),
+        opacity: themeMode.value === 'light' ? 0.65 : 0.90,
         fillOpacity: 0.85
       });
     });
 
     hex.on('click', (e: any) => {
       L.DomEvent.stopPropagation(e);
+      ensureLowestHexZoom(cell.centerLat, cell.centerLng);
       inspectPoint(cell);
     });
 
@@ -1010,16 +1076,41 @@ function renderMarkers() {
   filteredCount.value = count;
 }
 
-function ensureSidebarOpen() {
-  if (isSidebarCollapsed.value) {
-    isSidebarCollapsed.value = false;
-    setTimeout(() => {
-      if (mapInstance) mapInstance.invalidateSize();
-    }, 250);
+function ensureLowestHexZoom(lat: number, lng: number) {
+  if (!mapInstance) return;
+  if (mapInstance.getZoom() < LOWEST_HEX_ZOOM) {
+    mapInstance.invalidateSize({ animate: false });
+    mapInstance.flyTo([lat, lng], LOWEST_HEX_ZOOM, { duration: 0.65 });
   }
 }
 
-function handleMapClick(lat: number, lng: number) {
+function toggleTheme() {
+  themeMode.value = themeMode.value === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', themeMode.value);
+  try { localStorage.setItem(THEME_STORAGE_KEY, themeMode.value); } catch {}
+  const urls = ESRI_TILES[themeMode.value];
+  if (baseTileLayer && typeof baseTileLayer.setUrl === 'function') {
+    baseTileLayer.setUrl(urls.base);
+  }
+  if (refTileLayer && typeof refTileLayer.setUrl === 'function') {
+    refTileLayer.setUrl(urls.ref);
+  }
+  renderMarkers();
+}
+
+function ensureSidebarOpen() {
+  if (isSidebarCollapsed.value) {
+    isSidebarCollapsed.value = false;
+    if (mapInstance) {
+      mapInstance.invalidateSize({ animate: false });
+      setTimeout(() => {
+        if (mapInstance) mapInstance.invalidateSize();
+      }, 250);
+    }
+  }
+}
+
+function handleMapClick(lat: number, lng: number, options: { skipAutoZoom?: boolean } = {}) {
   ensureSidebarOpen();
   const snapped = snapToHexGrid(lat, lng);
 
@@ -1046,23 +1137,26 @@ function handleMapClick(lat: number, lng: number) {
         isUnsampled: true
       };
       dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, true, true);
-      return;
+    } else {
+      inspectedLocation.value = {
+        lat: snapped.centerLat,
+        lng: snapped.centerLng,
+        base_service_fee: null,
+        service_price_adjustment: 0,
+        total_monthly_fee: null,
+        monthly_service_fee: null,
+        surcharge_amount: null,
+        status: 'unsampled',
+        isUnsampled: true,
+        location_name: `Unsampled Cell (${snapped.centerLat.toFixed(3)}°, ${snapped.centerLng.toFixed(3)}°)`,
+        sampled_at: new Date().toISOString()
+      };
+      dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, true, false);
     }
+  }
 
-    inspectedLocation.value = {
-      lat: snapped.centerLat,
-      lng: snapped.centerLng,
-      base_service_fee: null,
-      service_price_adjustment: 0,
-      total_monthly_fee: null,
-      monthly_service_fee: null,
-      surcharge_amount: null,
-      status: 'unsampled',
-      isUnsampled: true,
-      location_name: `Unsampled Cell (${snapped.centerLat.toFixed(3)}°, ${snapped.centerLng.toFixed(3)}°)`,
-      sampled_at: new Date().toISOString()
-    };
-    dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, true, false);
+  if (!options.skipAutoZoom) {
+    ensureLowestHexZoom(snapped.centerLat, snapped.centerLng);
   }
 }
 
@@ -1348,7 +1442,7 @@ function selectSearchResult(item: any) {
   searchQuery.value = item.display_name.split(',')[0];
   searchResults.value = [];
   mapInstance.flyTo([item.lat, item.lon], 9, { duration: 1.4 });
-  handleMapClick(item.lat, item.lon);
+  handleMapClick(item.lat, item.lon, { skipAutoZoom: true });
 }
 
 function clearSearch() {
@@ -1431,6 +1525,25 @@ onBeforeUnmount(() => {
   background-color: #07090e;
   color: #f1f5f9;
   overflow: hidden;
+  --accent: #38bdf8;
+  --text-primary: #f1f5f9;
+  --text-value: #e2e8f0;
+  --border-dashed: rgba(255, 255, 255, 0.12);
+  --tier-discount: #34d399;
+  --tier-congested: #fb923c;
+  --tier-high: #ef4444;
+}
+
+.starlink-map-container[data-theme="light"] {
+  background-color: #f0f6fc;
+  color: #0f172a;
+  --accent: #0284c7;
+  --text-primary: #0f172a;
+  --text-value: #1e293b;
+  --border-dashed: rgba(15, 23, 42, 0.14);
+  --tier-discount: #059669;
+  --tier-congested: #ea580c;
+  --tier-high: #dc2626;
 }
 
 /* Ambient Glows */
@@ -2195,6 +2308,146 @@ onBeforeUnmount(() => {
   border: 2px solid #38bdf8;
   animation: radarPing 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
 }
+.starlink-map-container[data-theme="light"] .map-hud-header {
+  background: rgba(248, 250, 252, 0.92);
+  border-bottom-color: rgba(15, 23, 42, 0.12);
+}
+.starlink-map-container[data-theme="light"] .hud-title {
+  color: #0f172a;
+}
+.starlink-map-container[data-theme="light"] .search-input {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #0f172a;
+}
+.starlink-map-container[data-theme="light"] .search-dropdown {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
+}
+.starlink-map-container[data-theme="light"] .search-dropdown-item:hover {
+  background: rgba(2, 132, 199, 0.08);
+}
+.starlink-map-container[data-theme="light"] .item-name {
+  color: #0f172a;
+}
+.starlink-map-container[data-theme="light"] .hud-action-btn,
+.starlink-map-container[data-theme="light"] .quickjump-btn {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #334155;
+}
+.starlink-map-container[data-theme="light"] .hud-action-btn:hover,
+.starlink-map-container[data-theme="light"] .quickjump-btn:hover {
+  background: rgba(2, 132, 199, 0.1);
+  color: #0284c7;
+}
+.starlink-map-container[data-theme="light"] .map-canvas {
+  background: #f0f6fc;
+}
+.starlink-map-container[data-theme="light"] .floating-legend,
+.starlink-map-container[data-theme="light"] .corridor-quickjumps {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+}
+.starlink-map-container[data-theme="light"] .legend-header {
+  color: #475569;
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+.starlink-map-container[data-theme="light"] .legend-item {
+  color: #334155;
+}
+.starlink-map-container[data-theme="light"] .telemetry-sidebar {
+  background: #f8fafc;
+  border-left-color: rgba(15, 23, 42, 0.12);
+  box-shadow: -16px 0 40px rgba(15, 23, 42, 0.1);
+}
+.starlink-map-container[data-theme="light"] .inspector-card {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+.starlink-map-container[data-theme="light"] .detail-value,
+.starlink-map-container[data-theme="light"] .out-of-bounds-lead {
+  color: #0f172a;
+}
+.starlink-map-container[data-theme="light"] .out-of-bounds-note {
+  color: #475569;
+}
+.starlink-map-container[data-theme="light"] :deep(.starlink-cell-hex:hover) {
+  stroke: #0f172a !important;
+}
+.starlink-map-container[data-theme="light"] :deep(.starlink-hex-tooltip) {
+  background: rgba(255, 255, 255, 0.96) !important;
+  color: #0f172a !important;
+  border-color: rgba(2, 132, 199, 0.35) !important;
+}
+.starlink-map-container[data-theme="light"] :deep(.radar-x-marker) {
+  color: #475569;
+  filter: drop-shadow(0 1px 2px rgba(255, 255, 255, 0.9));
+}
+
+.theme-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 52px;
+  height: 26px;
+  border-radius: 9999px;
+  padding: 0;
+  cursor: pointer;
+  outline: none;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transition: border-color 220ms ease, background-color 220ms ease;
+}
+.starlink-map-container[data-theme="light"] .theme-switch {
+  background: rgba(15, 23, 42, 0.07);
+  border: 1px solid rgba(15, 23, 42, 0.14);
+}
+.theme-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 1;
+  transform: translateX(26px);
+  background: #061024;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  transition: transform 260ms cubic-bezier(0.16, 1, 0.3, 1), background-color 200ms ease, border-color 200ms ease;
+}
+.starlink-map-container[data-theme="light"] .theme-switch-thumb {
+  transform: translateX(0);
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+}
+.theme-switch-icons {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 100%;
+  padding: 0 6px;
+  pointer-events: none;
+  z-index: 2;
+}
+.theme-switch-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+}
+.starlink-map-container[data-theme="dark"] .theme-switch-icon.icon-sun { color: #64748b; opacity: 0.4; }
+.starlink-map-container[data-theme="dark"] .theme-switch-icon.icon-moon { color: #ffffff; opacity: 1; }
+.starlink-map-container[data-theme="light"] .theme-switch-icon.icon-sun { color: #0f172a; opacity: 1; }
+.starlink-map-container[data-theme="light"] .theme-switch-icon.icon-moon { color: #64748b; opacity: 0.4; }
+
 :deep(.radar-x-marker) {
   display: flex;
   align-items: center;

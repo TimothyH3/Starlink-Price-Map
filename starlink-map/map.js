@@ -21,6 +21,8 @@
 
   // State Management
   let map = null;
+  let baseTileLayer = null;
+  let refTileLayer = null;
   let markersLayer = null;
   let activeRadarPin = null;
   let activeSelectionHex = null;
@@ -29,6 +31,62 @@
   let surchargeMegaHexes = [];
   let surchargeGigaHexes = [];
   let currentlyInspected = null;
+
+  const THEME_STORAGE_KEY = 'portfolio-theme-mode';
+  const LOWEST_HEX_ZOOM = 6; // Zoom threshold where Res 5 individual cells layer renders
+  const ESRI_TILES = {
+    dark: {
+      base: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+      ref: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}'
+    },
+    light: {
+      base: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+      ref: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}'
+    }
+  };
+
+  function getSavedTheme() {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'light' || saved === 'dark') return saved;
+      if (saved === 'auto' && window.matchMedia) {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+    } catch (e) {}
+    return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+  }
+
+  let currentTheme = getSavedTheme();
+
+  function getHexStrokeColor() {
+    return currentTheme === 'light' ? '#1e293b' : '#ffffff';
+  }
+
+  function applyTheme(theme, persist = false) {
+    currentTheme = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', currentTheme);
+    if (persist) {
+      try { localStorage.setItem(THEME_STORAGE_KEY, currentTheme); } catch (e) {}
+    }
+
+    const themeBtn = document.getElementById('theme-toggle-btn');
+    if (themeBtn) {
+      themeBtn.setAttribute('aria-checked', currentTheme === 'dark' ? 'true' : 'false');
+      themeBtn.setAttribute('title', `Switch to ${currentTheme === 'dark' ? 'Light' : 'Dark'} Mode`);
+    }
+
+    const urls = ESRI_TILES[currentTheme];
+    if (baseTileLayer && typeof baseTileLayer.setUrl === 'function') {
+      baseTileLayer.setUrl(urls.base);
+    }
+    if (refTileLayer && typeof refTileLayer.setUrl === 'function') {
+      refTileLayer.setUrl(urls.ref);
+    }
+
+    if (map && markersLayer) {
+      renderMarkers();
+    }
+  }
 
   // Format currency with cents only if needed
   function formatMoney(val) {
@@ -451,14 +509,15 @@
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
 
-    // Esri World Dark Gray Canvas (100% Free, Zero API Key, Zero Watermark)
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+    // Esri World Gray Canvas (100% Free, Zero API Key, Zero Watermark)
+    const tileUrls = ESRI_TILES[currentTheme];
+    baseTileLayer = L.tileLayer(tileUrls.base, {
       attribution: '&copy; Esri &mdash; Esri, DeLorme, NAVTEQ',
       maxZoom: 16
     }).addTo(map);
 
-    // Dark Gray Reference Overlay (Labels & US State Borders)
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+    // Gray Reference Overlay (Labels & US State Borders)
+    refTileLayer = L.tileLayer(tileUrls.ref, {
       attribution: '',
       maxZoom: 16
     }).addTo(map);
@@ -697,11 +756,13 @@
     const zoom = map ? map.getZoom() : 5;
 
     function renderMacroHexList(list) {
+      const strokeColor = getHexStrokeColor();
+      const strokeOpacity = currentTheme === 'light' ? 0.50 : 0.70;
       for (const m of list) {
         const hex = L.polygon(m.boundary, {
-          color: '#ffffff',
+          color: strokeColor,
           weight: 1.2,
-          opacity: 0.70,
+          opacity: strokeOpacity,
           fillColor: m.color,
           fillOpacity: 0.60,
           interactive: false,
@@ -725,6 +786,8 @@
     }
 
     // Zoomed in (zoom >= 6): Detailed granular cell lattice (Zero glowing gradients)
+    const defaultStroke = getHexStrokeColor();
+    const defaultStrokeOpacity = currentTheme === 'light' ? 0.65 : 0.90;
     for (const cell of uniqueCells) {
       visible++;
       const pricing = getPointPricing(cell);
@@ -736,9 +799,9 @@
       // Use authentic official Starlink H3 Resolution 5 boundary polygon
       const hexCoords = cell.boundary || getHexagonLatLngs(cell.centerLat, cell.centerLng, 11.35);
       const hex = L.polygon(hexCoords, {
-        color: '#ffffff',
+        color: defaultStroke,
         weight: 1.8,
-        opacity: 0.90,
+        opacity: defaultStrokeOpacity,
         fillColor: color,
         fillOpacity: 0.85,
         className: 'starlink-cell-hex'
@@ -757,7 +820,7 @@
       hex.on('mouseover', function () {
         this.setStyle({
           weight: 2.8,
-          color: '#ffffff',
+          color: getHexStrokeColor(),
           opacity: 1.0,
           fillOpacity: 0.98
         });
@@ -766,14 +829,15 @@
       hex.on('mouseout', function () {
         this.setStyle({
           weight: 1.8,
-          color: '#ffffff',
-          opacity: 0.90,
+          color: getHexStrokeColor(),
+          opacity: currentTheme === 'light' ? 0.65 : 0.90,
           fillOpacity: 0.85
         });
       });
 
       hex.on('click', function (e) {
         L.DomEvent.stopPropagation(e);
+        ensureLowestHexZoom(cell.centerLat, cell.centerLng);
         displayPointDetails(cell, 0);
       });
 
@@ -781,8 +845,16 @@
     }
   }
 
+  function ensureLowestHexZoom(lat, lng) {
+    if (!map) return;
+    if (map.getZoom() < LOWEST_HEX_ZOOM) {
+      map.invalidateSize({ animate: false });
+      map.flyTo([lat, lng], LOWEST_HEX_ZOOM, { duration: 0.65 });
+    }
+  }
+
   // Hex Grid Selection (exact H3 cell lookup)
-  function handleCoordinateSelection(lat, lng) {
+  function handleCoordinateSelection(lat, lng, options = {}) {
     const snapped = snapToHexGrid(lat, lng);
 
     // Find if an already sampled/verified point exists in this exact H3 cell
@@ -802,27 +874,30 @@
       const boundaryCheck = isCellOutOfBounds(snapped);
       if (boundaryCheck.outOfBounds) {
         displayOutOfBoundsNotice(snapped.centerLat, snapped.centerLng, snapped.boundary, boundaryCheck.reason);
-        return;
+      } else {
+        displayPointDetails({
+          lat: snapped.centerLat,
+          lng: snapped.centerLng,
+          targetLat: lat,
+          targetLng: lng,
+          base_service_fee: null,
+          service_price_adjustment: 0,
+          total_monthly_fee: null,
+          monthly_service_fee: null,
+          surcharge_amount: null,
+          status: 'unsampled',
+          location_name: `Unsampled Cell (${snapped.centerLat.toFixed(3)}°, ${snapped.centerLng.toFixed(3)}°)`,
+          sampled_at: new Date().toISOString(),
+          isUnsampled: true,
+          cellKey: snapped.cellKey,
+          boundary: snapped.boundary
+        }, null);
+        dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, true, false);
       }
+    }
 
-      displayPointDetails({
-        lat: snapped.centerLat,
-        lng: snapped.centerLng,
-        targetLat: lat,
-        targetLng: lng,
-        base_service_fee: null,
-        service_price_adjustment: 0,
-        total_monthly_fee: null,
-        monthly_service_fee: null,
-        surcharge_amount: null,
-        status: 'unsampled',
-        location_name: `Unsampled Cell (${snapped.centerLat.toFixed(3)}°, ${snapped.centerLng.toFixed(3)}°)`,
-        sampled_at: new Date().toISOString(),
-        isUnsampled: true,
-        cellKey: snapped.cellKey,
-        boundary: snapped.boundary
-      }, null);
-      dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, true, false);
+    if (!options.skipAutoZoom) {
+      ensureLowestHexZoom(snapped.centerLat, snapped.centerLng);
     }
   }
 
@@ -836,6 +911,7 @@
         if (label) label.textContent = 'HIDE';
       }
       if (map) {
+        map.invalidateSize({ animate: false });
         setTimeout(() => map.invalidateSize(), 250);
       }
     }
@@ -893,14 +969,14 @@
 
     // Adjustment label formatting
     let adjText = '$0.00/mo (No regional adjustment)';
-    let adjColor = '#e2e8f0';
+    let adjColor = 'var(--text-value)';
     if (!isUnsampled) {
       if (adjustment > 0) {
         adjText = `+${formatMoney(adjustment)}/mo (Congestion Adjustment)`;
-        adjColor = '#fb923c';
+        adjColor = 'var(--tier-congested)';
       } else if (adjustment < 0) {
         adjText = `-${formatMoney(Math.abs(adjustment))}/mo (Regional Discount)`;
-        adjColor = '#34d399';
+        adjColor = 'var(--tier-discount)';
       }
     }
 
@@ -920,13 +996,13 @@
             <span class="prop-name">SERVICE PRICE ADJUSTMENT:</span>
             <span class="prop-value font-sans" style="color: ${adjColor}; font-weight: 500;">${isUnsampled ? 'Awaiting check' : adjText}</span>
           </div>
-          <div class="prop-row" style="padding: 5px 0; border-top: 1px dashed rgba(255,255,255,0.12); border-bottom: 1px dashed rgba(255,255,255,0.12); font-weight: 600;">
-            <span class="prop-name" style="color: #ffffff;">TOTAL MONTHLY SERVICE:</span>
-            <span class="prop-value" style="color: #38bdf8; font-size: 0.85rem;">${isUnsampled ? 'PENDING' : `${formatMoney(totalMonthly)}/mo`}</span>
+          <div class="prop-row" style="padding: 5px 0; border-top: 1px dashed var(--border-dashed); border-bottom: 1px dashed var(--border-dashed); font-weight: 600;">
+            <span class="prop-name" style="color: var(--text-primary);">TOTAL MONTHLY SERVICE:</span>
+            <span class="prop-value" style="color: var(--accent); font-size: 0.85rem;">${isUnsampled ? 'PENDING' : `${formatMoney(totalMonthly)}/mo`}</span>
           </div>
           <div class="prop-row">
             <span class="prop-name">ONE-TIME SURCHARGE:</span>
-            <span class="prop-value" style="color: ${surcharge > 0 ? '#ef4444' : '#34d399'}">${isUnsampled ? 'Pending' : (surcharge > 0 ? `+${formatMoney(surcharge)}` : '$0')}</span>
+            <span class="prop-value" style="color: ${surcharge > 0 ? 'var(--tier-high)' : 'var(--tier-discount)'}">${isUnsampled ? 'Pending' : (surcharge > 0 ? `+${formatMoney(surcharge)}` : '$0')}</span>
           </div>
           <div class="prop-row">
             <span class="prop-name">LOCATION:</span>
@@ -1257,13 +1333,22 @@
         dropdown.className = 'search-dropdown';
 
         map.flyTo([lat, lon], 9, { duration: 1.4 });
-        handleCoordinateSelection(lat, lon);
+        handleCoordinateSelection(lat, lon, { skipAutoZoom: true });
       });
     });
   }
 
   // DOM Event Bindings
   function bindDomEvents() {
+    applyTheme(currentTheme, false);
+
+    const themeBtn = document.getElementById('theme-toggle-btn');
+    if (themeBtn) {
+      themeBtn.addEventListener('click', function () {
+        applyTheme(currentTheme === 'dark' ? 'light' : 'dark', true);
+        themeBtn.blur();
+      });
+    }
     const searchInput = document.getElementById('search-input');
     if (searchInput) {
       searchInput.addEventListener('input', handleSearchInput);
