@@ -7,14 +7,6 @@
     <!-- Top Navigation & Telemetry HUD -->
     <header class="map-hud-header">
       <div class="hud-brand">
-        <a href="/" class="brand-back-btn" title="Return to Portfolio">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="19" y1="12" x2="5" y2="12"></line>
-            <polyline points="12 19 5 12 12 5"></polyline>
-          </svg>
-          <span class="font-mono">tjhansen.net</span>
-        </a>
-        <span class="hud-divider">/</span>
         <div class="hud-title-group">
           <h1 class="hud-title">Starlink Service Cost Map</h1>
           <span class="hud-badge font-mono">LIVE TELEMETRY</span>
@@ -69,42 +61,32 @@
     <main class="map-viewport-wrapper">
       <div id="starlink-map-canvas" ref="mapCanvas" class="map-canvas"></div>
 
-      <!-- Floating Map Legend & Tier Filters -->
+      <!-- Floating Map Legend -->
       <div class="floating-legend font-mono">
         <div class="legend-header">
           <span class="legend-title">MONTHLY SERVICE TIERS</span>
         </div>
         <div class="legend-items">
-          <label class="legend-item tier-green" :class="{ disabled: !tierFilters.tierDiscount }">
-            <input type="checkbox" v-model="tierFilters.tierDiscount" @change="applyTierFilters" />
+          <div class="legend-item tier-green">
             <span class="legend-swatch swatch-green"></span>
             <span class="legend-label">$0–$55</span>
-            <span class="tier-count">({{ tierCounts.tierDiscount }})</span>
-          </label>
-          <label class="legend-item tier-cyan" :class="{ disabled: !tierFilters.tierStandard }">
-            <input type="checkbox" v-model="tierFilters.tierStandard" @change="applyTierFilters" />
+          </div>
+          <div class="legend-item tier-cyan">
             <span class="legend-swatch swatch-cyan"></span>
             <span class="legend-label">$55–$130</span>
-            <span class="tier-count">({{ tierCounts.tierStandard }})</span>
-          </label>
-          <label class="legend-item tier-orange" :class="{ disabled: !tierFilters.tierCongested }">
-            <input type="checkbox" v-model="tierFilters.tierCongested" @change="applyTierFilters" />
+          </div>
+          <div class="legend-item tier-orange">
             <span class="legend-swatch swatch-orange"></span>
             <span class="legend-label">$130–$170</span>
-            <span class="tier-count">({{ tierCounts.tierCongested }})</span>
-          </label>
-          <label class="legend-item tier-red" :class="{ disabled: !tierFilters.tierSurcharge }">
-            <input type="checkbox" v-model="tierFilters.tierSurcharge" @change="applyTierFilters" />
+          </div>
+          <div class="legend-item tier-red">
             <span class="legend-swatch swatch-red"></span>
             <span class="legend-label">$170+</span>
-            <span class="tier-count">({{ tierCounts.tierSurcharge }})</span>
-          </label>
-          <label class="legend-item tier-purple" :class="{ disabled: !tierFilters.tierSoldOut }">
-            <input type="checkbox" v-model="tierFilters.tierSoldOut" @change="applyTierFilters" />
+          </div>
+          <div class="legend-item tier-purple">
             <span class="legend-swatch swatch-purple"></span>
             <span class="legend-label">Unavailable</span>
-            <span class="tier-count">({{ tierCounts.tierSoldOut }})</span>
-          </label>
+          </div>
         </div>
       </div>
 
@@ -300,22 +282,6 @@ const isCheckingLive = ref(false);
 const inspectedLocation = ref<SurchargeRecord | null>(null);
 const liveQueryError = ref<{ message: string; endpoint: string; lat: number; lng: number } | null>(null);
 const filteredCount = ref(0);
-
-const tierFilters = reactive({
-  tierDiscount: true,
-  tierStandard: true,
-  tierCongested: true,
-  tierSurcharge: true,
-  tierSoldOut: true
-});
-
-const tierCounts = reactive({
-  tierDiscount: 0,
-  tierStandard: 0,
-  tierCongested: 0,
-  tierSurcharge: 0,
-  tierSoldOut: 0
-});
 
 const stats = reactive({
   totalSamples: 0,
@@ -890,20 +856,10 @@ function computeStats() {
   stats.totalSamples = total;
 
   let discCount = 0;
-  let stdCount = 0;
-  let congCount = 0;
   let surchCount = 0;
-  let soldCount = 0;
   let sumMonthly = 0;
 
-  tierCounts.tierDiscount = 0;
-  tierCounts.tierStandard = 0;
-  tierCounts.tierCongested = 0;
-  tierCounts.tierSurcharge = 0;
-  tierCounts.tierSoldOut = 0;
-
   for (const item of rawSurchargeData) {
-    const s = item.surcharge_amount || 0;
     const pricing = getPointPricing(item);
     const isSold = item.status === 'sold_out';
 
@@ -911,22 +867,12 @@ function computeStats() {
       sumMonthly += pricing.total;
     }
 
-    if (isSold) {
-      soldCount++;
-    } else {
+    if (!isSold) {
       const cost = pricing.total !== null ? pricing.total : 120;
       if (cost <= 55) discCount++;
-      else if (cost < 130) stdCount++;
-      else if (cost < 170) congCount++;
-      else surchCount++; // Red: $170+
+      else if (cost >= 170) surchCount++; // Red: $170+
     }
   }
-
-  tierCounts.tierDiscount = discCount;
-  tierCounts.tierStandard = stdCount;
-  tierCounts.tierCongested = congCount;
-  tierCounts.tierSurcharge = surchCount;
-  tierCounts.tierSoldOut = soldCount;
 
   stats.discountNodes = discCount;
   stats.surchargesFound = surchCount;
@@ -937,24 +883,9 @@ function renderMarkers() {
   if (!markersLayerGroup) return;
   markersLayerGroup.clearLayers();
 
-  const activeNodes = rawSurchargeData.filter(node => {
-    const pricing = getPointPricing(node);
-    const fee = pricing.total !== null ? pricing.total : 120;
-    const isSold = node.status === 'sold_out';
-
-    if (isSold && !tierFilters.tierSoldOut) return false;
-    if (!isSold) {
-      if (fee <= 55 && !tierFilters.tierDiscount) return false;
-      if (fee > 55 && fee < 130 && !tierFilters.tierStandard) return false;
-      if (fee >= 130 && fee < 170 && !tierFilters.tierCongested) return false;
-      if (fee >= 170 && !tierFilters.tierSurcharge) return false;
-    }
-    return true;
-  });
-
   // Deduplicate points by honeycomb lattice to guarantee ZERO overlapping hexes
   const cellMap = new Map<string, any>();
-  for (const node of activeNodes) {
+  for (const node of rawSurchargeData) {
     const snapped = snapToHexGrid(node.lat, node.lng);
     const key = snapped.cellKey;
     if (!cellMap.has(key)) {
@@ -977,12 +908,6 @@ function renderMarkers() {
 
   function renderMacroHexList(list: MacroHex[]) {
     for (const m of list) {
-      if (m.tier === 'sold_out' && !tierFilters.tierSoldOut) continue;
-      if (m.tier === 'discounted' && !tierFilters.tierDiscount) continue;
-      if (m.tier === 'standard' && !tierFilters.tierStandard) continue;
-      if (m.tier === 'congested' && !tierFilters.tierCongested) continue;
-      if (m.tier === 'high_demand' && !tierFilters.tierSurcharge) continue;
-
       const hex = L.polygon(m.boundary, {
         color: '#ffffff',
         weight: 1.2,
@@ -1072,11 +997,17 @@ function renderMarkers() {
   filteredCount.value = count;
 }
 
-function applyTierFilters() {
-  renderMarkers();
+function ensureSidebarOpen() {
+  if (isSidebarCollapsed.value) {
+    isSidebarCollapsed.value = false;
+    setTimeout(() => {
+      if (mapInstance) mapInstance.invalidateSize();
+    }, 250);
+  }
 }
 
 function handleMapClick(lat: number, lng: number) {
+  ensureSidebarOpen();
   const snapped = snapToHexGrid(lat, lng);
 
   const existingNode = rawSurchargeData.find(node => {
@@ -1109,6 +1040,7 @@ function handleMapClick(lat: number, lng: number) {
 }
 
 function inspectPoint(node: SurchargeRecord) {
+  ensureSidebarOpen();
   const snapped = snapToHexGrid(node.lat, node.lng);
   inspectedLocation.value = { ...node, proximity_km: 0 };
   dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, false);
@@ -1416,29 +1348,6 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 
-.brand-back-btn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: #94a3b8;
-  font-size: 0.85rem;
-  padding: 6px 10px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  transition: all 180ms ease;
-  text-decoration: none;
-}
-.brand-back-btn:hover {
-  color: #38bdf8;
-  border-color: rgba(56, 189, 248, 0.3);
-  background: rgba(56, 189, 248, 0.08);
-}
-
-.hud-divider {
-  color: #475569;
-}
-
 .hud-title-group {
   display: flex;
   align-items: center;
@@ -1628,7 +1537,7 @@ onBeforeUnmount(() => {
   padding: 14px 16px;
   z-index: 50;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
-  min-width: 250px;
+  min-width: 170px;
 }
 
 .legend-header {
@@ -1654,15 +1563,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   font-size: 0.76rem;
   color: #cbd5e1;
-  cursor: pointer;
   user-select: none;
-}
-.legend-item.disabled {
-  opacity: 0.4;
-}
-
-.legend-item input {
-  cursor: pointer;
 }
 
 .legend-swatch {
@@ -1676,12 +1577,6 @@ onBeforeUnmount(() => {
 .swatch-orange { background-color: #f97316; box-shadow: 0 0 6px rgba(249, 115, 22, 0.7); }
 .swatch-red { background-color: #ef4444; box-shadow: 0 0 6px rgba(239, 68, 68, 0.7); }
 .swatch-purple { background-color: #c084fc; box-shadow: 0 0 6px rgba(192, 132, 252, 0.7); }
-
-.tier-count {
-  margin-left: auto;
-  color: #64748b;
-  font-size: 0.7rem;
-}
 
 /* Quick Jumps */
 .corridor-quickjumps {

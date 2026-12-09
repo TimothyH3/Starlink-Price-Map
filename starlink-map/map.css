@@ -148,30 +148,6 @@ textarea,
   gap: 10px;
 }
 
-.brand-back-btn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-secondary);
-  font-size: 0.82rem;
-  padding: 6px 12px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--border);
-  transition: all 180ms ease;
-  text-decoration: none;
-}
-
-.brand-back-btn:hover {
-  color: var(--accent);
-  border-color: var(--border-focus);
-  background: rgba(56, 189, 248, 0.08);
-}
-
-.hud-divider {
-  color: #334155;
-}
-
 .hud-title-group {
   display: flex;
   align-items: center;
@@ -372,7 +348,7 @@ textarea,
   padding: 12px 14px;
   z-index: 50;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6);
-  min-width: 220px;
+  min-width: 170px;
 }
 
 .legend-header {
@@ -398,16 +374,7 @@ textarea,
   gap: 8px;
   font-size: 0.76rem;
   color: #cbd5e1;
-  cursor: pointer;
   user-select: none;
-}
-
-.legend-row input {
-  cursor: pointer;
-}
-
-.legend-row.disabled {
-  opacity: 0.35;
 }
 
 .swatch {
@@ -477,12 +444,6 @@ textarea,
   font-size: 0.76rem !important;
   padding: 5px 9px !important;
   border-radius: 4px !important;
-}
-
-.tier-badge {
-  margin-left: auto;
-  color: var(--text-muted);
-  font-size: 0.7rem;
 }
 
 /* Quick Jump Region Buttons */

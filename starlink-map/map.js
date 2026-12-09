@@ -30,14 +30,6 @@
   let surchargeGigaHexes = [];
   let currentlyInspected = null;
 
-  const tierFilters = {
-    tierDiscount: true,
-    tierStandard: true,
-    tierCongested: true,
-    tierSurcharge: true,
-    tierSoldOut: true
-  };
-
   // Format currency with cents only if needed
   function formatMoney(val) {
     if (val === null || val === undefined || isNaN(val)) return '$0';
@@ -595,12 +587,6 @@
     setText('stat-discount-nodes', discountCount);
     setText('stat-avg-cost', total > 0 ? `$${avgMonthly}/mo` : '$0');
     setText('stat-surcharge-nodes', surchargeCount);
-
-    setText('count-discount', `(${discountCount})`);
-    setText('count-standard', `(${standardCount})`);
-    setText('count-congested', `(${congestedCount})`);
-    setText('count-surcharge', `(${surchargeCount})`);
-    setText('count-sold', `(${soldCount})`);
   }
 
   // Render Starlink Hexagonal Cells & Radial Fading Auras (Zero overlap guaranteed)
@@ -608,25 +594,9 @@
     markersLayer.clearLayers();
     let visible = 0;
 
-    // Filter points based on active tier checkboxes
-    const activePoints = surchargePoints.filter(pt => {
-      const pricing = getPointPricing(pt);
-      const fee = pricing.total !== null ? pricing.total : 120;
-      const isSold = pt.status === 'sold_out';
-
-      if (isSold && !tierFilters.tierSoldOut) return false;
-      if (!isSold) {
-        if (fee <= 55 && !tierFilters.tierDiscount) return false;
-        if (fee > 55 && fee < 130 && !tierFilters.tierStandard) return false;
-        if (fee >= 130 && fee < 170 && !tierFilters.tierCongested) return false;
-        if (fee >= 170 && !tierFilters.tierSurcharge) return false;
-      }
-      return true;
-    });
-
     // Deduplicate points by mathematical honeycomb grid so NO two hexes can ever overlap
     const cellMap = new Map();
-    for (const pt of activePoints) {
+    for (const pt of surchargePoints) {
       const snapped = snapToHexGrid(pt.lat, pt.lng);
       const key = snapped.cellKey;
       if (!cellMap.has(key)) {
@@ -649,12 +619,6 @@
 
     function renderMacroHexList(list) {
       for (const m of list) {
-        if (m.tier === 'sold_out' && !tierFilters.tierSoldOut) continue;
-        if (m.tier === 'discounted' && !tierFilters.tierDiscount) continue;
-        if (m.tier === 'standard' && !tierFilters.tierStandard) continue;
-        if (m.tier === 'congested' && !tierFilters.tierCongested) continue;
-        if (m.tier === 'high_demand' && !tierFilters.tierSurcharge) continue;
-
         const hex = L.polygon(m.boundary, {
           color: '#ffffff',
           weight: 1.2,
@@ -777,8 +741,24 @@
     }
   }
 
+  function openSidebar() {
+    const sidebar = document.getElementById('telemetry-sidebar');
+    const sidebarToggle = document.getElementById('btn-toggle-sidebar');
+    if (sidebar && sidebar.classList.contains('collapsed')) {
+      sidebar.classList.remove('collapsed');
+      if (sidebarToggle) {
+        const label = sidebarToggle.querySelector('span');
+        if (label) label.textContent = 'HIDE';
+      }
+      if (map) {
+        setTimeout(() => map.invalidateSize(), 250);
+      }
+    }
+  }
+
   // Render Selection Details in Sidebar
   function displayPointDetails(pt, distKm) {
+    openSidebar();
     currentlyInspected = pt;
     const container = document.getElementById('inspector-content');
     if (!container) return;
@@ -1181,29 +1161,6 @@
         this.className = 'search-clear-btn';
       });
     }
-
-    // Tier Checkboxes
-    const filterMap = [
-      { id: 'filter-tierDiscount', key: 'tierDiscount' },
-      { id: 'filter-tierStandard', key: 'tierStandard' },
-      { id: 'filter-tierCongested', key: 'tierCongested' },
-      { id: 'filter-tierSurcharge', key: 'tierSurcharge' },
-      { id: 'filter-tierSoldOut', key: 'tierSoldOut' }
-    ];
-
-    filterMap.forEach(({ id, key }) => {
-      const chk = document.getElementById(id);
-      if (chk) {
-        chk.addEventListener('change', function () {
-          tierFilters[key] = this.checked;
-          const parent = this.closest('.legend-row');
-          if (parent) {
-            parent.className = this.checked ? 'legend-row' : 'legend-row disabled';
-          }
-          renderMarkers();
-        });
-      }
-    });
 
     // Quick Jumps
     const jumps = {

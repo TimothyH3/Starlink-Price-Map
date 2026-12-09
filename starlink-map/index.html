@@ -27,7 +27,7 @@
     integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
 
   <!-- Native Stylesheet -->
-  <link rel="stylesheet" href="map.css?v=2.2.0">
+  <link rel="stylesheet" href="map.css?v=2.3.0">
 </head>
 
 <body>
@@ -41,14 +41,6 @@
     <!-- Top Navigation HUD -->
     <header class="map-hud-header">
       <div class="hud-brand">
-        <a href="/" class="brand-back-btn" title="Return to Portfolio">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="19" y1="12" x2="5" y2="12"></line>
-            <polyline points="12 19 5 12 12 5"></polyline>
-          </svg>
-          <span class="font-mono">tjhansen.net</span>
-        </a>
-        <span class="hud-divider">/</span>
         <div class="hud-title-group">
           <h1 class="hud-title">Starlink Residential Cost Map</h1>
         </div>
@@ -92,36 +84,26 @@
           <span>MONTHLY SERVICE TIERS</span>
         </div>
         <div class="legend-items">
-          <label class="legend-row">
-            <input type="checkbox" id="filter-tierDiscount" checked />
+          <div class="legend-row">
             <span class="swatch swatch-green"></span>
             <span>$0–$55</span>
-            <span class="tier-badge" id="count-discount">(-)</span>
-          </label>
-          <label class="legend-row">
-            <input type="checkbox" id="filter-tierStandard" checked />
+          </div>
+          <div class="legend-row">
             <span class="swatch swatch-cyan"></span>
             <span>$55–$130</span>
-            <span class="tier-badge" id="count-standard">(-)</span>
-          </label>
-          <label class="legend-row">
-            <input type="checkbox" id="filter-tierCongested" checked />
+          </div>
+          <div class="legend-row">
             <span class="swatch swatch-orange"></span>
             <span>$130–$170</span>
-            <span class="tier-badge" id="count-congested">(-)</span>
-          </label>
-          <label class="legend-row">
-            <input type="checkbox" id="filter-tierSurcharge" checked />
+          </div>
+          <div class="legend-row">
             <span class="swatch swatch-red"></span>
             <span>$170+</span>
-            <span class="tier-badge" id="count-surcharge">(-)</span>
-          </label>
-          <label class="legend-row">
-            <input type="checkbox" id="filter-tierSoldOut" checked />
+          </div>
+          <div class="legend-row">
             <span class="swatch swatch-purple"></span>
             <span>Unavailable</span>
-            <span class="tier-badge" id="count-sold">(-)</span>
-          </label>
+          </div>
         </div>
       </div>
 
@@ -162,7 +144,7 @@
   <script src="h3-js.umd.js"></script>
 
   <!-- Application Engine -->
-  <script src="map.js?v=2.2.0"></script>
+  <script src="map.js?v=2.3.0"></script>
 </body>
 
 </html>
