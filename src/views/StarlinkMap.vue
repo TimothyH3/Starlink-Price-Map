@@ -148,6 +148,19 @@
             </div>
           </div>
 
+          <!-- Out of Map Boundaries Notice Card -->
+          <div v-else-if="inspectedLocation && inspectedLocation.status === 'out_of_bounds'" class="inspector-card">
+            <div class="card-status-banner banner-oob">
+              <span class="banner-title font-mono">OUT OF MAP BOUNDARIES</span>
+              <span class="banner-surcharge font-mono" style="color: #94a3b8;">✕</span>
+            </div>
+            <div class="out-of-bounds-body font-sans">
+              <p class="out-of-bounds-lead">Selected area is out of map boundaries.</p>
+              <p class="out-of-bounds-note">This map only supports residential US addresses within contiguous US map boundaries (excluding cells completely over the Great Lakes or outside the country).</p>
+              <div class="out-of-bounds-coords font-mono">Selected coordinate: {{ inspectedLocation.lat.toFixed(3) }}°, {{ inspectedLocation.lng.toFixed(3) }}°</div>
+            </div>
+          </div>
+
           <!-- Active Inspected Pin Card -->
           <div v-else-if="inspectedLocation" class="inspector-card">
             <div class="card-status-banner" :class="getBannerClass(inspectedLocation)">
@@ -236,7 +249,7 @@ interface SurchargeRecord {
   total_monthly_fee?: number | null;
   monthly_service_fee?: number | null;
   surcharge_amount: number | null;
-  status: 'standard' | 'discounted' | 'congested' | 'high_demand' | 'sold_out' | 'unsampled';
+  status: 'standard' | 'discounted' | 'congested' | 'high_demand' | 'sold_out' | 'unsampled' | 'out_of_bounds';
   last_checked?: string;
   sampled_at: string;
   sample_type?: string;
@@ -1020,8 +1033,22 @@ function handleMapClick(lat: number, lng: number) {
       ...existingNode,
       proximity_km: 0
     };
-    dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, false);
+    dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, false, false);
   } else {
+    const boundaryCheck = isCellOutOfBounds(snapped);
+    if (boundaryCheck.outOfBounds) {
+      inspectedLocation.value = {
+        lat: snapped.centerLat,
+        lng: snapped.centerLng,
+        surcharge_amount: null,
+        status: 'out_of_bounds',
+        sampled_at: new Date().toISOString(),
+        isUnsampled: true
+      };
+      dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, true, true);
+      return;
+    }
+
     inspectedLocation.value = {
       lat: snapped.centerLat,
       lng: snapped.centerLng,
@@ -1035,18 +1062,96 @@ function handleMapClick(lat: number, lng: number) {
       location_name: `Unsampled Cell (${snapped.centerLat.toFixed(3)}°, ${snapped.centerLng.toFixed(3)}°)`,
       sampled_at: new Date().toISOString()
     };
-    dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, true);
+    dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, true, false);
   }
+}
+
+const GREAT_LAKES_POLYGONS: [number, number][][] = [
+  [
+    [46.75, -92.05], [47.0, -91.65], [47.4, -91.0], [47.9, -90.0], [48.0, -89.4],
+    [48.3, -89.2], [48.8, -88.5], [49.0, -88.0], [48.8, -87.0], [48.8, -86.2],
+    [48.0, -85.2], [47.5, -84.8], [46.85, -84.6], [46.78, -85.0], [46.72, -85.85],
+    [46.56, -86.55], [46.62, -87.36], [46.92, -87.85], [47.42, -88.0], [47.42, -88.5],
+    [47.05, -88.65], [46.84, -89.4], [46.75, -90.8], [46.75, -92.05]
+  ],
+  [
+    [41.62, -87.20], [41.75, -87.50], [41.88, -87.60], [42.05, -87.66], [42.50, -87.80],
+    [43.00, -87.88], [43.50, -87.75], [44.00, -87.60], [44.50, -87.45], [45.30, -87.00],
+    [45.85, -87.00], [46.00, -86.50], [46.10, -85.70], [45.80, -84.75], [45.50, -84.95],
+    [45.00, -85.40], [44.20, -86.35], [43.20, -86.35], [42.20, -86.45], [41.75, -86.85],
+    [41.62, -87.20]
+  ],
+  [
+    [43.0, -82.4], [43.5, -82.5], [44.0, -83.0], [44.5, -83.4], [45.4, -83.5],
+    [45.9, -84.3], [46.1, -84.1], [46.4, -83.7], [46.1, -82.5], [46.0, -81.0],
+    [45.4, -80.4], [44.7, -79.8], [44.4, -80.5], [44.0, -81.7], [43.2, -82.0],
+    [43.0, -82.4]
+  ],
+  [
+    [41.4, -82.8], [41.6, -83.4], [41.9, -83.2], [42.0, -82.6], [42.3, -81.8],
+    [42.7, -80.8], [42.9, -79.0], [42.8, -78.9], [42.5, -79.5], [42.1, -80.2],
+    [41.7, -81.4], [41.4, -82.4], [41.4, -82.8]
+  ],
+  [
+    [43.3, -79.8], [43.6, -79.5], [43.8, -78.8], [44.0, -77.8], [44.2, -76.5],
+    [44.0, -76.3], [43.6, -76.3], [43.3, -77.0], [43.2, -77.8], [43.2, -79.2],
+    [43.3, -79.8]
+  ]
+];
+
+const CONUS_BOUNDARY_POLYGON: [number, number][] = [
+  [49.0, -124.8], [49.0, -95.15], [49.38, -95.15], [48.0, -89.5], [47.5, -88.0],
+  [46.5, -84.3], [45.4, -83.4], [43.0, -82.42], [42.58, -82.58], [42.33, -83.04], [42.05, -83.14],
+  [41.7, -83.4], [41.7, -82.7], [42.2, -81.2], [42.9, -78.9], [43.26, -79.06], [43.35, -78.5],
+  [44.0, -76.3], [45.0, -74.8], [45.0, -71.5], [47.46, -69.2], [47.0, -67.8],
+  [44.8, -66.9], [43.5, -70.2], [42.0, -70.0], [41.1, -72.0], [40.5, -73.8],
+  [38.8, -74.8], [36.9, -75.8], [35.2, -75.4], [33.9, -77.8], [32.0, -80.8],
+  [30.4, -81.3], [28.4, -80.4], [26.7, -79.9], [25.7, -80.0], [24.8, -80.5],
+  [24.4, -81.9], [25.2, -81.4], [26.5, -82.1], [27.9, -82.9], [29.8, -83.8],
+  [30.0, -85.7], [30.4, -87.5], [30.2, -88.1], [29.0, -89.4], [29.7, -93.9],
+  [29.3, -94.9], [28.3, -96.6], [27.8, -97.5], [25.8, -97.1], [26.3, -99.0],
+  [27.5, -99.6], [29.3, -101.0], [29.0, -103.6], [29.6, -104.5], [31.3, -105.7], [31.78, -106.6],
+  [31.33, -108.6], [31.33, -111.1], [32.4, -114.9], [32.5, -116.1], [32.5, -117.2],
+  [34.0, -118.6], [34.5, -120.6], [36.6, -122.0], [37.8, -122.6], [40.4, -124.5],
+  [42.0, -124.5], [46.2, -124.1], [48.5, -124.8]
+];
+
+function pointInPolygon(lat: number, lng: number, poly: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1];
+    const xj = poly[j][0], yj = poly[j][1];
+    const intersect = ((xi > lat) !== (xj > lat)) && (lng < (yj - yi) * (lat - xi) / (xj - xi) + yi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function isInGreatLakes(lat: number, lng: number): boolean {
+  return GREAT_LAKES_POLYGONS.some(poly => pointInPolygon(lat, lng, poly));
+}
+
+function isCellOutOfBounds(snapped: { centerLat: number; centerLng: number; boundary?: any[] }): { outOfBounds: boolean; reason: string } {
+  const pts: [number, number][] = [[snapped.centerLat, snapped.centerLng]];
+  if (Array.isArray(snapped.boundary)) {
+    for (const v of snapped.boundary) pts.push([v[0], v[1]]);
+  }
+  const allInGreatLakes = pts.every(p => isInGreatLakes(p[0], p[1]));
+  const anyOnConusLand = pts.some(p => !isInGreatLakes(p[0], p[1]) && pointInPolygon(p[0], p[1], CONUS_BOUNDARY_POLYGON));
+  return {
+    outOfBounds: allInGreatLakes || !anyOnConusLand,
+    reason: allInGreatLakes ? 'great_lakes' : 'outside_us'
+  };
 }
 
 function inspectPoint(node: SurchargeRecord) {
   ensureSidebarOpen();
   const snapped = snapToHexGrid(node.lat, node.lng);
   inspectedLocation.value = { ...node, proximity_km: 0 };
-  dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, false);
+  dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, false, false);
 }
 
-function dropRadarPin(lat: number, lng: number, boundary?: any, isUnsampled?: boolean) {
+function dropRadarPin(lat: number, lng: number, boundary?: any, isUnsampled?: boolean, isOutOfBounds: boolean = false) {
   if (activePinMarker) {
     mapInstance.removeLayer(activePinMarker);
     activePinMarker = null;
@@ -1057,7 +1162,15 @@ function dropRadarPin(lat: number, lng: number, boundary?: any, isUnsampled?: bo
   }
 
   if (boundary && isUnsampled) {
-    activeSelectionHex = L.polygon(boundary, {
+    activeSelectionHex = L.polygon(boundary, isOutOfBounds ? {
+      color: '#64748b',
+      weight: 1.8,
+      opacity: 0.65,
+      dashArray: '5, 5',
+      fillColor: '#64748b',
+      fillOpacity: 0.08,
+      interactive: false
+    } : {
       color: '#06b6d4',
       weight: 2.5,
       dashArray: '5, 5',
@@ -1069,10 +1182,9 @@ function dropRadarPin(lat: number, lng: number, boundary?: any, isUnsampled?: bo
 
   const radarIcon = L.divIcon({
     className: 'radar-pin-container',
-    html: `
-      <div class="radar-pulse"></div>
-      <div class="radar-dot"></div>
-    `,
+    html: isOutOfBounds
+      ? '<div class="radar-x-marker" aria-label="Out of map boundaries"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round"><line x1="4" y1="4" x2="16" y2="16"></line><line x1="16" y1="4" x2="4" y2="16"></line></svg></div>'
+      : '<div class="radar-pulse"></div><div class="radar-dot"></div>',
     iconSize: [30, 30],
     iconAnchor: [15, 15]
   });
@@ -1140,6 +1252,18 @@ async function triggerLiveWorkerCheck(lat: number, lng: number) {
         }
         computeStats();
         renderMarkers();
+        dropRadarPin(lat, lng, undefined, false, false);
+      } else if (result.status === 'out_of_bounds' || result.source === 'out_of_bounds') {
+        const snapped = snapToHexGrid(lat, lng);
+        inspectedLocation.value = {
+          lat: snapped.centerLat,
+          lng: snapped.centerLng,
+          surcharge_amount: null,
+          status: 'out_of_bounds',
+          sampled_at: result.timestamp || new Date().toISOString(),
+          isUnsampled: true
+        };
+        dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, true, true);
       } else {
         inspectedLocation.value = {
           lat: result.lat || lat,
@@ -1156,8 +1280,8 @@ async function triggerLiveWorkerCheck(lat: number, lng: number) {
           isUnsampled: true,
           proximity_km: 0
         };
+        dropRadarPin(lat, lng, undefined, true, false);
       }
-      dropRadarPin(lat, lng);
     } else {
       let errBody = '';
       try { errBody = await resp.text(); } catch {}
@@ -1705,6 +1829,35 @@ onBeforeUnmount(() => {
 .banner-unsampled .banner-surcharge {
   color: #94a3b8;
 }
+.banner-oob {
+  background: rgba(148, 163, 184, 0.12);
+  border-bottom-color: rgba(148, 163, 184, 0.25);
+}
+.out-of-bounds-body {
+  padding: 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.out-of-bounds-lead {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: #e2e8f0;
+  line-height: 1.45;
+  margin: 0;
+}
+.out-of-bounds-note {
+  font-size: 0.8rem;
+  color: #94a3b8;
+  line-height: 1.5;
+  margin: 0;
+}
+.out-of-bounds-coords {
+  font-size: 0.72rem;
+  color: #64748b;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+}
 
 .banner-title {
   font-size: 0.72rem;
@@ -2041,6 +2194,15 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   border: 2px solid #38bdf8;
   animation: radarPing 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+:deep(.radar-x-marker) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  color: #94a3b8;
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.85));
 }
 
 @keyframes radarPing {

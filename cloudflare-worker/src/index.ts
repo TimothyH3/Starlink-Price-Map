@@ -29,13 +29,13 @@ export interface ServiceCostResult {
   total_monthly_fee: number | null;
   monthly_service_fee: number | null; // Alias of total_monthly_fee for backward compatibility
   surcharge_amount: number | null;
-  status: 'discounted' | 'standard' | 'congested' | 'high_demand' | 'sold_out' | 'unsampled';
+  status: 'discounted' | 'standard' | 'congested' | 'high_demand' | 'sold_out' | 'unsampled' | 'out_of_bounds';
   tier_label: string;
   adjustment_description?: string;
   location_name?: string;
   timestamp: string;
   last_checked?: string;
-  source: 'verified_live' | 'postgis_cache' | 'standard_capacity' | 'unsampled' | 'cron_worker';
+  source: 'verified_live' | 'postgis_cache' | 'standard_capacity' | 'unsampled' | 'cron_worker' | 'out_of_bounds';
   distance_km?: number;
   message?: string;
   starlink_verify_url: string;
@@ -76,11 +76,11 @@ const CONUS_STATES = new Set([
 // Polygons covering water surfaces of the Great Lakes and Gulf of Mexico
 const WATER_POLYGONS: Record<string, [number, number][]> = {
   lakeSuperior: [
-    [46.7, -92.2], [47.0, -91.7], [47.4, -91.0], [47.9, -90.0], [48.0, -89.4],
+    [46.75, -92.05], [47.0, -91.65], [47.4, -91.0], [47.9, -90.0], [48.0, -89.4],
     [48.3, -89.2], [48.8, -88.5], [49.0, -88.0], [48.8, -87.0], [48.8, -86.2],
-    [48.0, -85.2], [47.5, -84.8], [46.8, -84.4], [46.4, -84.6], [46.5, -85.5],
-    [46.7, -86.5], [46.5, -87.4], [46.9, -87.9], [47.4, -88.0], [47.4, -88.5],
-    [47.0, -88.6], [46.8, -89.4], [46.7, -90.8], [46.7, -92.2]
+    [48.0, -85.2], [47.5, -84.8], [46.85, -84.6], [46.78, -85.0], [46.72, -85.85],
+    [46.56, -86.55], [46.62, -87.36], [46.92, -87.85], [47.42, -88.0], [47.42, -88.5],
+    [47.05, -88.65], [46.84, -89.4], [46.75, -90.8], [46.75, -92.05]
   ],
   lakeMichigan: [
     [41.62, -87.20], [41.75, -87.50], [41.88, -87.60], [42.05, -87.66], [42.50, -87.80],
@@ -352,6 +352,36 @@ export default {
     const starlinkVerifyUrl = `https://www.starlink.com/residential?serviceAddress=${lat.toFixed(4)},${lng.toFixed(4)}`;
     const forceLive = url.searchParams.get('force') === 'true' || url.searchParams.get('refresh') === 'true';
 
+    // Immediate gatekeeper for water bodies / coordinates outside CONUS map bounds
+    if (isWaterCoordinate(lat, lng)) {
+      return new Response(
+        JSON.stringify({
+          lat,
+          lng,
+          base_service_fee: null,
+          service_price_adjustment: 0,
+          total_monthly_fee: null,
+          monthly_service_fee: null,
+          surcharge_amount: null,
+          status: 'out_of_bounds',
+          tier_label: 'Out of Map Boundaries',
+          location_name: `Outside Supported US Area (${lat.toFixed(3)}°, ${lng.toFixed(3)}°)`,
+          timestamp: new Date().toISOString(),
+          source: 'out_of_bounds',
+          message: 'Selected area is out of map boundaries. This map only supports residential US addresses.',
+          starlink_verify_url: starlinkVerifyUrl
+        } satisfies ServiceCostResult),
+        {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            'Content-Type': 'application/json',
+            'Cache-Control': 'public, max-age=3600'
+          }
+        }
+      );
+    }
+
     // Tier 1: Query Supabase PostGIS spatial cache (radius 25 km) unless forced
     let result: ServiceCostResult | null = null;
     if (!forceLive && env.SUPABASE_URL && supabaseKey) {
@@ -564,27 +594,87 @@ async function probeStarlinkLive(
     );
     if (!geoResp.ok) return null;
     const geoData = await geoResp.json() as any;
-    const firstMatch = geoData?.content?.[0];
-    if (!firstMatch) return null;
+    const geoContent: any[] = Array.isArray(geoData?.content) ? geoData.content : [];
+    const firstMatch = geoContent[0];
+    if (!firstMatch) {
+      return {
+        lat,
+        lng,
+        base_service_fee: null,
+        service_price_adjustment: 0,
+        total_monthly_fee: null,
+        monthly_service_fee: null,
+        surcharge_amount: null,
+        status: 'out_of_bounds',
+        tier_label: 'Out of Map Boundaries',
+        location_name: `Outside Supported US Area (${lat.toFixed(3)}°, ${lng.toFixed(3)}°)`,
+        timestamp: new Date().toISOString(),
+        source: 'out_of_bounds',
+        message: 'Selected area is out of map boundaries. This map only supports residential US addresses.',
+        starlink_verify_url: starlinkVerifyUrl
+      };
+    }
 
+    // Merge address components across all returned reverse-geocode specificity levels.
+    // Unaddressed rural areas (e.g. most of Nevada BLM land) return a bare global Plus Code in content[0]
+    // with state/country metadata in content[1..N].
     const comps: Record<string, { short_name: string; long_name: string }> = {};
-    for (const c of firstMatch.address_components || []) {
-      if (c.types?.[0]) {
-        comps[c.types[0]] = { short_name: c.short_name, long_name: c.long_name };
+    for (const entry of geoContent) {
+      for (const c of entry.address_components || []) {
+        for (const t of c.types || []) {
+          if (!comps[t]) {
+            comps[t] = { short_name: c.short_name, long_name: c.long_name };
+          }
+        }
       }
     }
 
-    const country = comps['country']?.short_name || 'US';
+    const country = comps['country']?.short_name || '';
     const stateShort = comps['administrative_area_level_1']?.short_name || '';
     const stateLong = comps['administrative_area_level_1']?.long_name || '';
+    const county = comps['administrative_area_level_2']?.long_name || '';
     const city = comps['locality']?.long_name || '';
     const zipCode = comps['postal_code']?.short_name || '';
 
-    // Gatekeeper: Must be within Continental US land boundaries and have a valid address
+    // Gatekeeper: Must resolve to a US state within CONUS boundaries
     if (country !== 'US' || !CONUS_STATES.has(stateShort)) {
-      console.warn(`[Starlink Live] Address is not within CONUS: ${firstMatch.formatted_address} (${stateShort}, ${country})`);
-      return null;
+      console.warn(`[Starlink Live] Address is outside CONUS: ${firstMatch.formatted_address} (${stateShort}, ${country})`);
+      return {
+        lat,
+        lng,
+        base_service_fee: null,
+        service_price_adjustment: 0,
+        total_monthly_fee: null,
+        monthly_service_fee: null,
+        surcharge_amount: null,
+        status: 'out_of_bounds',
+        tier_label: 'Out of Map Boundaries',
+        location_name: firstMatch.formatted_address || `Outside Supported US Area (${lat.toFixed(3)}°, ${lng.toFixed(3)}°)`,
+        timestamp: new Date().toISOString(),
+        source: 'out_of_bounds',
+        message: 'Selected area is out of map boundaries. This map only supports residential US addresses.',
+        starlink_verify_url: starlinkVerifyUrl
+      };
     }
+
+    // Pick readable US location label if content[0] is only a bare Plus Code (e.g. "85G2RVX2+X2")
+    const genericStateUnnamed = stateLong ? `Unnamed Road, ${stateLong}, USA` : '';
+    const readableMatch = geoContent.find((entry) => {
+      const addr: string = entry.formatted_address || '';
+      const types: string[] = entry.types || [];
+      if (!addr || !addr.includes(',')) return false;
+      if (types.includes('administrative_area_level_1') || types.includes('country')) return false;
+      if (genericStateUnnamed && addr === genericStateUnnamed) return false;
+      return true;
+    });
+    const fallbackRegionLabel = county
+      ? `${county}, ${stateShort}, USA`
+      : city
+        ? `${city}, ${stateShort}, USA`
+        : `${stateLong || stateShort}, USA`;
+    const resolvedLocationName = (firstMatch.formatted_address && firstMatch.formatted_address.includes(','))
+      ? firstMatch.formatted_address
+      : (readableMatch?.formatted_address || fallbackRegionLabel);
 
     // 2. Create Lead
     const leadPayload = {
@@ -598,8 +688,8 @@ async function probeStarlinkLive(
       locale: 'en-US',
       latitude: lat,
       longitude: lng,
-      formattedAddress: firstMatch.formatted_address,
-      placeId: firstMatch.place_id,
+      formattedAddress: firstMatch.formatted_address || resolvedLocationName,
+      placeId: firstMatch.place_id || readableMatch?.place_id,
       zipCode: zipCode,
       region: stateShort,
       administrativeArea: stateLong,
@@ -715,7 +805,7 @@ async function probeStarlinkLive(
       status,
       tier_label: tierLabel,
       adjustment_description: adjustmentDesc,
-      location_name: firstMatch.formatted_address || `${city}, ${stateShort}`,
+      location_name: resolvedLocationName || `${city}, ${stateShort}`,
       timestamp: new Date().toISOString(),
       source: 'verified_live',
       message: summaryMsg,

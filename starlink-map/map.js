@@ -117,6 +117,85 @@
     return getH3Cell(lat, lng);
   }
 
+  // Geographic boundary validation: Great Lakes & Contiguous US (matching backend CONUS boundaries)
+  const GREAT_LAKES_POLYGONS = [
+    [
+      [46.75, -92.05], [47.0, -91.65], [47.4, -91.0], [47.9, -90.0], [48.0, -89.4],
+      [48.3, -89.2], [48.8, -88.5], [49.0, -88.0], [48.8, -87.0], [48.8, -86.2],
+      [48.0, -85.2], [47.5, -84.8], [46.85, -84.6], [46.78, -85.0], [46.72, -85.85],
+      [46.56, -86.55], [46.62, -87.36], [46.92, -87.85], [47.42, -88.0], [47.42, -88.5],
+      [47.05, -88.65], [46.84, -89.4], [46.75, -90.8], [46.75, -92.05]
+    ],
+    [
+      [41.62, -87.20], [41.75, -87.50], [41.88, -87.60], [42.05, -87.66], [42.50, -87.80],
+      [43.00, -87.88], [43.50, -87.75], [44.00, -87.60], [44.50, -87.45], [45.30, -87.00],
+      [45.85, -87.00], [46.00, -86.50], [46.10, -85.70], [45.80, -84.75], [45.50, -84.95],
+      [45.00, -85.40], [44.20, -86.35], [43.20, -86.35], [42.20, -86.45], [41.75, -86.85],
+      [41.62, -87.20]
+    ],
+    [
+      [43.0, -82.4], [43.5, -82.5], [44.0, -83.0], [44.5, -83.4], [45.4, -83.5],
+      [45.9, -84.3], [46.1, -84.1], [46.4, -83.7], [46.1, -82.5], [46.0, -81.0],
+      [45.4, -80.4], [44.7, -79.8], [44.4, -80.5], [44.0, -81.7], [43.2, -82.0],
+      [43.0, -82.4]
+    ],
+    [
+      [41.4, -82.8], [41.6, -83.4], [41.9, -83.2], [42.0, -82.6], [42.3, -81.8],
+      [42.7, -80.8], [42.9, -79.0], [42.8, -78.9], [42.5, -79.5], [42.1, -80.2],
+      [41.7, -81.4], [41.4, -82.4], [41.4, -82.8]
+    ],
+    [
+      [43.3, -79.8], [43.6, -79.5], [43.8, -78.8], [44.0, -77.8], [44.2, -76.5],
+      [44.0, -76.3], [43.6, -76.3], [43.3, -77.0], [43.2, -77.8], [43.2, -79.2],
+      [43.3, -79.8]
+    ]
+  ];
+
+  const CONUS_BOUNDARY_POLYGON = [
+    [49.0, -124.8], [49.0, -95.15], [49.38, -95.15], [48.0, -89.5], [47.5, -88.0],
+    [46.5, -84.3], [45.4, -83.4], [43.0, -82.42], [42.58, -82.58], [42.33, -83.04], [42.05, -83.14],
+    [41.7, -83.4], [41.7, -82.7], [42.2, -81.2], [42.9, -78.9], [43.26, -79.06], [43.35, -78.5],
+    [44.0, -76.3], [45.0, -74.8], [45.0, -71.5], [47.46, -69.2], [47.0, -67.8],
+    [44.8, -66.9], [43.5, -70.2], [42.0, -70.0], [41.1, -72.0], [40.5, -73.8],
+    [38.8, -74.8], [36.9, -75.8], [35.2, -75.4], [33.9, -77.8], [32.0, -80.8],
+    [30.4, -81.3], [28.4, -80.4], [26.7, -79.9], [25.7, -80.0], [24.8, -80.5],
+    [24.4, -81.9], [25.2, -81.4], [26.5, -82.1], [27.9, -82.9], [29.8, -83.8],
+    [30.0, -85.7], [30.4, -87.5], [30.2, -88.1], [29.0, -89.4], [29.7, -93.9],
+    [29.3, -94.9], [28.3, -96.6], [27.8, -97.5], [25.8, -97.1], [26.3, -99.0],
+    [27.5, -99.6], [29.3, -101.0], [29.0, -103.6], [29.6, -104.5], [31.3, -105.7], [31.78, -106.6],
+    [31.33, -108.6], [31.33, -111.1], [32.4, -114.9], [32.5, -116.1], [32.5, -117.2],
+    [34.0, -118.6], [34.5, -120.6], [36.6, -122.0], [37.8, -122.6], [40.4, -124.5],
+    [42.0, -124.5], [46.2, -124.1], [48.5, -124.8]
+  ];
+
+  function pointInPolygon(lat, lng, poly) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i][0], yi = poly[i][1];
+      const xj = poly[j][0], yj = poly[j][1];
+      const intersect = ((xi > lat) !== (xj > lat)) && (lng < (yj - yi) * (lat - xi) / (xj - xi) + yi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  function isInGreatLakes(lat, lng) {
+    return GREAT_LAKES_POLYGONS.some(poly => pointInPolygon(lat, lng, poly));
+  }
+
+  function isCellOutOfBounds(snapped) {
+    const pts = [[snapped.centerLat, snapped.centerLng]];
+    if (Array.isArray(snapped.boundary)) {
+      for (const v of snapped.boundary) pts.push(v);
+    }
+    const allInGreatLakes = pts.every(p => isInGreatLakes(p[0], p[1]));
+    const anyOnConusLand = pts.some(p => !isInGreatLakes(p[0], p[1]) && pointInPolygon(p[0], p[1], CONUS_BOUNDARY_POLYGON));
+    return {
+      outOfBounds: allInGreatLakes || !anyOnConusLand,
+      reason: allInGreatLakes ? 'great_lakes' : 'outside_us'
+    };
+  }
+
   // Authentic pricing resolver: Base Plan + Service Price Adjustment = Total Monthly Fee
   function getPointPricing(pt) {
     const surcharge = pt.surcharge_amount || 0;
@@ -718,8 +797,14 @@
 
     if (existingInCell) {
       displayPointDetails(existingInCell, 0);
-      dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, false);
+      dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, false, false);
     } else {
+      const boundaryCheck = isCellOutOfBounds(snapped);
+      if (boundaryCheck.outOfBounds) {
+        displayOutOfBoundsNotice(snapped.centerLat, snapped.centerLng, snapped.boundary, boundaryCheck.reason);
+        return;
+      }
+
       displayPointDetails({
         lat: snapped.centerLat,
         lng: snapped.centerLng,
@@ -737,7 +822,7 @@
         cellKey: snapped.cellKey,
         boundary: snapped.boundary
       }, null);
-      dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, true);
+      dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, true, false);
     }
   }
 
@@ -874,11 +959,36 @@
       });
     }
 
-    dropRadarPin(pt.lat, pt.lng, pt.boundary, !!pt.isUnsampled);
+    dropRadarPin(pt.lat, pt.lng, pt.boundary, !!pt.isUnsampled, false);
   }
 
-  // Pin with Radar Wave Animation & Cell Selection Outline
-  function dropRadarPin(lat, lng, boundary, isUnsampled) {
+  function displayOutOfBoundsNotice(lat, lng, boundary, reason) {
+    openSidebar();
+    currentlyInspected = { lat, lng, status: 'out_of_bounds' };
+    const container = document.getElementById('inspector-content');
+    if (container) {
+      const detailText = reason === 'great_lakes'
+        ? 'This cell is completely over one of the Great Lakes. This map only supports residential US addresses.'
+        : 'This map only supports residential US addresses within contiguous US map boundaries.';
+      container.innerHTML = `
+        <div class="pin-card">
+          <div class="card-header-bar tier-oob">
+            <span class="card-tier-label font-mono">OUT OF MAP BOUNDARIES</span>
+            <span class="card-tier-fee font-mono" style="color: #94a3b8;">✕</span>
+          </div>
+          <div class="out-of-bounds-body font-sans">
+            <p class="out-of-bounds-lead">Selected area is out of map boundaries.</p>
+            <p class="out-of-bounds-note">${detailText}</p>
+            <div class="out-of-bounds-coords font-mono">Selected coordinate: ${lat.toFixed(3)}°, ${lng.toFixed(3)}°</div>
+          </div>
+        </div>
+      `;
+    }
+    dropRadarPin(lat, lng, boundary, true, true);
+  }
+
+  // Pin with Radar Wave Animation (or Grey X for Out of Bounds) & Cell Selection Outline
+  function dropRadarPin(lat, lng, boundary, isUnsampled, isOutOfBounds = false) {
     if (activeRadarPin) {
       map.removeLayer(activeRadarPin);
       activeRadarPin = null;
@@ -889,7 +999,15 @@
     }
 
     if (boundary && isUnsampled) {
-      activeSelectionHex = L.polygon(boundary, {
+      activeSelectionHex = L.polygon(boundary, isOutOfBounds ? {
+        color: '#64748b',
+        weight: 1.8,
+        opacity: 0.65,
+        dashArray: '5, 5',
+        fillColor: '#64748b',
+        fillOpacity: 0.08,
+        interactive: false
+      } : {
         color: '#06b6d4',
         weight: 2.5,
         dashArray: '5, 5',
@@ -901,7 +1019,9 @@
 
     const icon = L.divIcon({
       className: 'radar-pin-container',
-      html: '<div class="radar-pulse"></div><div class="radar-dot"></div>',
+      html: isOutOfBounds
+        ? '<div class="radar-x-marker" aria-label="Out of map boundaries"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round"><line x1="4" y1="4" x2="16" y2="16"></line><line x1="16" y1="4" x2="4" y2="16"></line></svg></div>'
+        : '<div class="radar-pulse"></div><div class="radar-dot"></div>',
       iconSize: [30, 30],
       iconAnchor: [15, 15]
     });
@@ -962,6 +1082,10 @@
           updateStats();
           renderMarkers();
           displayPointDetails(updated, 0);
+        } else if (result.status === 'out_of_bounds' || result.source === 'out_of_bounds') {
+          const snapped = snapToHexGrid(lat, lng);
+          const reason = isInGreatLakes(snapped.centerLat, snapped.centerLng) ? 'great_lakes' : 'outside_us';
+          displayOutOfBoundsNotice(snapped.centerLat, snapped.centerLng, snapped.boundary, reason);
         } else {
           // Unsampled result returned
           const snapped = snapToHexGrid(lat, lng);
