@@ -86,6 +86,14 @@
     if (map && markersLayer) {
       renderMarkers();
     }
+
+    if (activeSelectionHex && currentlyInspected && currentlyInspected.status !== 'out_of_bounds') {
+      const monoStroke = currentTheme === 'light' ? '#000000' : '#ffffff';
+      activeSelectionHex.setStyle({
+        color: monoStroke,
+        fillColor: monoStroke
+      });
+    }
   }
 
   // Format currency with cents only if needed
@@ -1075,6 +1083,7 @@
     }
 
     if (boundary && isUnsampled) {
+      const monoStroke = currentTheme === 'light' ? '#000000' : '#ffffff';
       activeSelectionHex = L.polygon(boundary, isOutOfBounds ? {
         color: '#64748b',
         weight: 1.8,
@@ -1084,11 +1093,11 @@
         fillOpacity: 0.08,
         interactive: false
       } : {
-        color: '#06b6d4',
-        weight: 2.5,
+        color: monoStroke,
+        weight: 2.2,
         dashArray: '5, 5',
-        fillColor: '#06b6d4',
-        fillOpacity: 0.18,
+        fillColor: monoStroke,
+        fillOpacity: 0.12,
         interactive: false
       }).addTo(map);
     }
