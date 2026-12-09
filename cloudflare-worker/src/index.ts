@@ -13,6 +13,7 @@
  */
 
 import * as h3 from 'h3-js';
+import { selectNextCronTargets, ExistingSamplePoint } from './sampler';
 
 export interface Env {
   SUPABASE_URL: string;
@@ -137,81 +138,6 @@ export function isWaterCoordinate(lat: number, lng: number): boolean {
   }
   return false;
 }
-
-// ---------------------------------------------------------------------------
-// STRATEGIC TARGET LOCATIONS ACROSS CONTINENTAL US
-// ---------------------------------------------------------------------------
-const PRIORITY_CANDIDATE_TARGETS: { name: string; lat: number; lng: number }[] = [
-  // Appalachia & Blue Ridge
-  { name: 'Asheville Blue Ridge, NC', lat: 35.5951, lng: -82.5515 },
-  { name: 'Boone Watauga High Country, NC', lat: 36.2168, lng: -81.6758 },
-  { name: 'Gatlinburg Great Smoky Mtns, TN', lat: 35.7143, lng: -83.5102 },
-  { name: 'Chattanooga Cumberland Plateau, TN', lat: 35.0456, lng: -85.3097 },
-  { name: 'Knoxville Ridge Corridor, TN', lat: 36.0104, lng: -84.3880 },
-  { name: 'Dahlonega North GA Mtns, GA', lat: 34.5262, lng: -84.0713 },
-  { name: 'Hazard Eastern Coalfields, KY', lat: 37.2487, lng: -83.4488 },
-  { name: 'Charleston Kanawha Valley, WV', lat: 38.3498, lng: -81.6326 },
-  { name: 'Roanoke Blue Ridge Valley, VA', lat: 37.2710, lng: -79.9414 },
-  { name: 'Shenandoah Valley, VA', lat: 38.4496, lng: -78.8689 },
-
-  // Missouri Ozarks & Arkansas
-  { name: 'Hartshorn Ozarks, MO', lat: 37.2650, lng: -91.6850 },
-  { name: 'Branson Ozark Lakes, MO', lat: 36.6437, lng: -93.2185 },
-  { name: 'Rolla Missouri Ozarks, MO', lat: 37.9514, lng: -91.7713 },
-  { name: 'West Plains Ozark Highlands, MO', lat: 36.7281, lng: -91.8524 },
-  { name: 'Fayetteville Ozarks, AR', lat: 36.0626, lng: -94.1574 },
-  { name: 'Mountain Home Ozark Lakes, AR', lat: 36.3353, lng: -92.3854 },
-  { name: 'Hot Springs Ouachita, AR', lat: 34.5037, lng: -93.0552 },
-
-  // Pacific Northwest & Intermountain West
-  { name: 'Seattle Puget Sound, WA', lat: 47.6062, lng: -122.3321 },
-  { name: 'Spokane Inland Empire, WA', lat: 47.6588, lng: -117.4260 },
-  { name: 'Bend Deschutes Corridor, OR', lat: 44.0582, lng: -121.3153 },
-  { name: 'Eugene Willamette Valley, OR', lat: 44.0521, lng: -123.0868 },
-  { name: 'Boise Treasure Valley, ID', lat: 43.6150, lng: -116.2023 },
-  { name: 'Coeur d Alene Hinterland, ID', lat: 47.6777, lng: -116.7804 },
-  { name: 'Kalispell Flathead Basin, MT', lat: 48.1920, lng: -114.3553 },
-  { name: 'Bozeman Gallatin Valley, MT', lat: 45.6770, lng: -111.0429 },
-  { name: 'Missoula Clark Fork, MT', lat: 46.8721, lng: -114.0076 },
-  { name: 'Jackson Hole Teton, WY', lat: 43.4799, lng: -110.7624 },
-  { name: 'Wasatch Front Salt Lake, UT', lat: 40.7608, lng: -111.8910 },
-  { name: 'St. George Red Rock, UT', lat: 37.1041, lng: -113.5684 },
-
-  // Rocky Mountains & Southwest
-  { name: 'Aspen Roaring Fork, CO', lat: 39.1911, lng: -106.8370 },
-  { name: 'Durango San Juan, CO', lat: 37.2753, lng: -107.8801 },
-  { name: 'Denver Front Range, CO', lat: 39.7392, lng: -104.9903 },
-  { name: 'Flagstaff Coconino, AZ', lat: 35.1983, lng: -111.6513 },
-  { name: 'Sedona Oak Creek, AZ', lat: 34.8697, lng: -111.8315 },
-  { name: 'Show Low White Mtns, AZ', lat: 34.2542, lng: -110.0831 },
-  { name: 'Santa Fe Foothills, NM', lat: 35.6870, lng: -105.9378 },
-  { name: 'Taos Enchanted Circle, NM', lat: 36.4072, lng: -105.5734 },
-
-  // California & Nevada
-  { name: 'Truckee Lake Tahoe Basin, CA', lat: 39.3280, lng: -120.1278 },
-  { name: 'Mammoth Lakes Eastern Sierra, CA', lat: 37.6485, lng: -118.9721 },
-  { name: 'Mount Shasta Siskiyou, CA', lat: 41.3100, lng: -122.3861 },
-  { name: 'Mendocino Coastal Ridge, CA', lat: 39.3077, lng: -123.7995 },
-  { name: 'Joshua Tree High Desert, CA', lat: 34.1347, lng: -116.3131 },
-  { name: 'Reno Tahoe Corridor, NV', lat: 39.5296, lng: -119.8138 },
-
-  // Texas & Deep South
-  { name: 'Austin Travis Exurb, TX', lat: 30.2672, lng: -97.7431 },
-  { name: 'Fredericksburg Hill Country, TX', lat: 30.2752, lng: -98.8719 },
-  { name: 'Waco Brazos Corridor, TX', lat: 31.5493, lng: -97.1467 },
-  { name: 'Lubbock South Plains, TX', lat: 33.5779, lng: -101.8552 },
-  { name: 'Kerrville Guadalupe, TX', lat: 30.0474, lng: -99.1403 },
-  { name: 'Huntsville Tennessee Valley, AL', lat: 34.6818, lng: -86.5810 },
-  { name: 'Destin Inland Corridor, FL', lat: 30.4505, lng: -86.2000 },
-  { name: 'Lakeland Polk Heartland, FL', lat: 28.0395, lng: -81.9498 },
-
-  // Midwest & Northwoods
-  { name: 'Minocqua Northwoods, WI', lat: 45.8944, lng: -89.6886 },
-  { name: 'Traverse City Inland, MI', lat: 44.7000, lng: -85.5500 },
-  { name: 'Brainerd Lakes, MN', lat: 46.3527, lng: -94.1632 },
-  { name: 'Carbondale Shawnee, IL', lat: 37.7273, lng: -89.2168 },
-  { name: 'Bloomington Hoosier, IN', lat: 39.1653, lng: -86.5264 }
-];
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -488,13 +414,22 @@ export default {
 };
 
 /**
- * Executes a deterministic scheduled sampling step across the Continental US
+ * Executes a CONUS-wide adaptive scheduled sampling step:
+ * Discovers unsampled H3 cells nationwide (Pass 0 Res 3 -> Pass 1 Res 4 -> Pass 2 Res 5)
+ * before refreshing stale cells (>30 days old).
  */
 async function runScheduledSampling(env: Env): Promise<{
   sampled: any[];
   saved_count: number;
   db_errors: string[];
   heartbeat_ok?: boolean;
+  discovery?: {
+    active_pass: 0 | 1 | 2 | 'refresh';
+    pass_total: number;
+    existing_points: number;
+    pass_coverage: Record<string, number | undefined>;
+    attempted_probes: number;
+  };
   message: string;
 }> {
   const supabaseKey = env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -502,32 +437,62 @@ async function runScheduledSampling(env: Env): Promise<{
     return { sampled: [], saved_count: 0, db_errors: ['Supabase credentials missing'], message: 'Supabase credentials missing' };
   }
 
-  // Deterministic 10-minute tick index ensures seamless progression without external DB state
+  const indexRes = await fetchPaginatedSupabaseRows<ExistingSamplePoint>(
+    env,
+    supabaseKey,
+    'lat,lng,sampled_at',
+    31
+  );
+
+  if (!indexRes.ok) {
+    const heartbeatOk = await pingSupabaseTable(env, supabaseKey);
+    const errMsg = indexRes.error || 'Failed to read existing coordinates from Supabase';
+    return {
+      sampled: [],
+      saved_count: 0,
+      db_errors: [errMsg],
+      heartbeat_ok: heartbeatOk,
+      message: `Aborted cron tick: ${errMsg}`
+    };
+  }
+
+  // Deterministic 10-minute tick index rotates cleanly across uncovered cells without external state
   const tickIndex = Math.floor(Date.now() / (10 * 60 * 1000));
-  const candidateIndex = tickIndex % PRIORITY_CANDIDATE_TARGETS.length;
-  const target = PRIORITY_CANDIDATE_TARGETS[candidateIndex];
+  const selection = selectNextCronTargets(indexRes.rows, tickIndex);
 
-  // Secondary candidate target spaced half-way through the list
-  const secondaryIndex = (candidateIndex + Math.floor(PRIORITY_CANDIDATE_TARGETS.length / 2)) % PRIORITY_CANDIDATE_TARGETS.length;
-  const secondaryTarget = PRIORITY_CANDIDATE_TARGETS[secondaryIndex];
+  const TARGET_SAVES_PER_TICK = 2;
+  const MAX_PROBES_PER_TICK = 4;
+  const MAX_SUBREQUESTS_SAFE = 48; // Cloudflare Workers Free limit is 50 subrequests/invocation
+  let subrequestsUsed = indexRes.fetchCount;
 
-  const targetsToProbe = [target, secondaryTarget];
   const results: any[] = [];
   const dbErrors: string[] = [];
   let savedCount = 0;
+  let attemptedProbes = 0;
 
-  for (const t of targetsToProbe) {
-    // Water gatekeeper: Skip coordinates inside Great Lakes or ocean
+  for (const t of selection.candidates) {
+    if (results.length >= TARGET_SAVES_PER_TICK || attemptedProbes >= MAX_PROBES_PER_TICK) {
+      break;
+    }
+    // Reserve up to 4 fetches for probeStarlinkLive + 1 fetch for saveToSupabase
+    if (subrequestsUsed + 5 > MAX_SUBREQUESTS_SAFE) {
+      break;
+    }
+
     if (isWaterCoordinate(t.lat, t.lng)) {
       console.warn(`[Cron Trigger] Skipping target in water body: ${t.name} (${t.lat}, ${t.lng})`);
       continue;
     }
 
+    attemptedProbes++;
+    subrequestsUsed += 4; // Conservative bound for reverse-geocode + lead + hydrate + pricing
     const starlinkVerifyUrl = `https://www.starlink.com/residential?serviceAddress=${t.lat.toFixed(4)},${t.lng.toFixed(4)}`;
+
     try {
       const liveRes = await probeStarlinkLive(t.lat, t.lng, starlinkVerifyUrl);
       if (liveRes && liveRes.source === 'verified_live') {
         liveRes.source = 'cron_worker';
+        subrequestsUsed += 1;
         const saveRes = await saveToSupabase(env, liveRes, supabaseKey);
         if (saveRes.ok) {
           savedCount++;
@@ -536,6 +501,7 @@ async function runScheduledSampling(env: Env): Promise<{
         }
         results.push({
           target: t.name,
+          pass: t.pass,
           lat: t.lat,
           lng: t.lng,
           total_monthly_fee: liveRes.total_monthly_fee,
@@ -549,12 +515,10 @@ async function runScheduledSampling(env: Env): Promise<{
     }
   }
 
-  // Invalidate edge cache if new points were stored; otherwise issue a tiny 1-row read
-  // so Supabase still registers real PostgreSQL table activity even if upserts/probes fail.
   let heartbeatOk: boolean | undefined;
   if (savedCount > 0) {
     lastMacroCalcTime = 0;
-  } else {
+  } else if (subrequestsUsed < MAX_SUBREQUESTS_SAFE) {
     heartbeatOk = await pingSupabaseTable(env, supabaseKey);
   }
 
@@ -563,7 +527,14 @@ async function runScheduledSampling(env: Env): Promise<{
     saved_count: savedCount,
     db_errors: dbErrors,
     ...(heartbeatOk !== undefined ? { heartbeat_ok: heartbeatOk } : {}),
-    message: `Cron tick completed. Probed ${results.length}/${targetsToProbe.length} targets, saved ${savedCount} to Supabase.`
+    discovery: {
+      active_pass: selection.activePass,
+      pass_total: selection.passTotal,
+      existing_points: selection.existingCount,
+      pass_coverage: selection.passCoverage,
+      attempted_probes: attemptedProbes
+    },
+    message: `Cron tick completed (pass=${selection.activePass}, total=${selection.passTotal}, window_hits=${selection.passCoverage.uncoveredInWindow}/${selection.passCoverage.scannedWindow}). Probed ${results.length}/${attemptedProbes} valid targets, saved ${savedCount} to Supabase.`
   };
 }
 
@@ -905,29 +876,74 @@ async function pingSupabaseTable(env: Env, apiKey: string): Promise<boolean> {
 }
 
 /**
+ * Fetches paginated rows from Supabase starlink_surcharges past PostgREST's 1,000-row default limit.
+ */
+async function fetchPaginatedSupabaseRows<T = any>(
+  env: Env,
+  apiKey: string,
+  selectColumns: string,
+  maxPages: number
+): Promise<{ ok: boolean; rows: T[]; fetchCount: number; error?: string }> {
+  if (!env.SUPABASE_URL || !apiKey) {
+    return { ok: false, rows: [], fetchCount: 0, error: 'Missing Supabase credentials' };
+  }
+
+  const PAGE_SIZE = 1000;
+  const baseUrl = env.SUPABASE_URL.replace(/\/$/, '');
+  const allRows: T[] = [];
+  let fetchCount = 0;
+
+  try {
+    for (let page = 0; page < maxPages; page++) {
+      const offset = page * PAGE_SIZE;
+      const url = `${baseUrl}/rest/v1/starlink_surcharges?select=${encodeURIComponent(selectColumns)}&order=sampled_at.desc&limit=${PAGE_SIZE}&offset=${offset}`;
+      fetchCount++;
+      const resp = await fetch(url, {
+        headers: {
+          'apikey': apiKey,
+          'Authorization': `Bearer ${apiKey}`
+        }
+      });
+
+      if (!resp.ok) {
+        const errText = await resp.text();
+        return {
+          ok: false,
+          rows: allRows,
+          fetchCount,
+          error: `HTTP ${resp.status} reading starlink_surcharges (page ${page}): ${errText}`
+        };
+      }
+
+      const data = await resp.json();
+      if (!Array.isArray(data)) {
+        return { ok: false, rows: allRows, fetchCount, error: 'Unexpected non-array response from Supabase' };
+      }
+
+      allRows.push(...data);
+      if (data.length < PAGE_SIZE) {
+        break;
+      }
+    }
+
+    return { ok: true, rows: allRows, fetchCount };
+  } catch (err: any) {
+    return { ok: false, rows: allRows, fetchCount, error: err?.message || String(err) };
+  }
+}
+
+/**
  * Fetches all ingested surcharge & service cost nodes from Supabase
  */
 async function fetchPointsFromSupabase(env: Env): Promise<any[]> {
   const apiKey = env.SUPABASE_SERVICE_ROLE_KEY || '';
   if (!env.SUPABASE_URL || !apiKey) return [];
 
-  try {
-    const url = `${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/starlink_surcharges?select=*&order=sampled_at.desc`;
-    const resp = await fetch(url, {
-      headers: {
-        'apikey': apiKey,
-        'Authorization': `Bearer ${apiKey}`
-      }
-    });
-
-    if (resp.ok) {
-      const data = await resp.json();
-      return Array.isArray(data) ? data : [];
-    }
-  } catch (err) {
-    console.error('Failed to fetch points from Supabase:', err);
+  const res = await fetchPaginatedSupabaseRows<any>(env, apiKey, '*', 45);
+  if (!res.ok) {
+    console.error('Failed to fetch points from Supabase:', res.error);
   }
-  return [];
+  return res.rows;
 }
 
 /**
