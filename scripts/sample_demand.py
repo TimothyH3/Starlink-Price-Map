@@ -146,6 +146,7 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 WORKER_INGEST_URL = os.getenv("WORKER_INGEST_URL", "https://starlink-surcharge-worker.starlink-surcharge-map.workers.dev/api/ingest")
 WORKER_API_URL = os.getenv("WORKER_API_URL", "https://starlink-surcharge-worker.starlink-surcharge-map.workers.dev/api/check-fee")
+ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "")
 STATE_FILE_PATH = os.path.join(os.path.dirname(__file__), "sampling_state.json")
 
 USER_AGENTS = [
@@ -649,10 +650,13 @@ def upsert_via_worker_bridge(records: List[Dict[str, Any]]) -> int:
     # Strategy 1: Batch POST to Worker /api/ingest
     if WORKER_INGEST_URL:
         try:
+            ingest_headers = {"Content-Type": "application/json"}
+            if ADMIN_API_KEY:
+                ingest_headers["Authorization"] = f"Bearer {ADMIN_API_KEY}"
             status_code, resp_text = http_post_json(
                 WORKER_INGEST_URL,
                 payload={"records": records},
-                headers={"Content-Type": "application/json"}
+                headers=ingest_headers
             )
             if status_code in (200, 201):
                 try:

@@ -354,20 +354,43 @@ interface MacroHex {
   fadeStart?: number;
 }
 
-// Configurable Endpoints
-const SUPABASE_URL = (window as any).STARLINK_CONFIG?.SUPABASE_URL || 'https://lbwwynyvpvecgclvyqrv.supabase.co';
-const SUPABASE_ANON_KEY = (window as any).STARLINK_CONFIG?.SUPABASE_ANON_KEY || 'public-anon-key';
-let savedWorkerUrl = localStorage.getItem('starlink_worker_url');
-if (savedWorkerUrl && savedWorkerUrl.includes('tjhansen.workers.dev')) {
-  savedWorkerUrl = 'https://starlink-surcharge-worker.starlink-surcharge-map.workers.dev/api/check-fee';
-  localStorage.setItem('starlink_worker_url', savedWorkerUrl);
+const DEFAULT_WORKER_URL = 'https://starlink-surcharge-worker.starlink-surcharge-map.workers.dev/api/check-fee';
+
+function isSafeWorkerEndpoint(rawUrl?: string | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol === 'https:') {
+      return u.hostname === 'tjhansen.net' || u.hostname.endsWith('.workers.dev');
+    }
+    if (u.protocol === 'http:') {
+      return u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
-const workerApiUrl = ref(
-  savedWorkerUrl ||
-  (window as any).STARLINK_CONFIG?.WORKER_API_URL ||
-  'https://starlink-surcharge-worker.starlink-surcharge-map.workers.dev/api/check-fee'
-);
+// Configurable Endpoints
+const runtimeCfg = (window as any).STARLINK_CONFIG || {};
+const SUPABASE_URL = typeof runtimeCfg.SUPABASE_URL === 'string' && runtimeCfg.SUPABASE_URL.startsWith('https://')
+  ? runtimeCfg.SUPABASE_URL
+  : '';
+const SUPABASE_ANON_KEY = typeof runtimeCfg.SUPABASE_ANON_KEY === 'string' ? runtimeCfg.SUPABASE_ANON_KEY : '';
+
+let savedWorkerUrl = localStorage.getItem('starlink_worker_url');
+if (savedWorkerUrl && savedWorkerUrl.includes('tjhansen.workers.dev')) {
+  savedWorkerUrl = DEFAULT_WORKER_URL;
+  localStorage.setItem('starlink_worker_url', savedWorkerUrl);
+}
+if (savedWorkerUrl && !isSafeWorkerEndpoint(savedWorkerUrl)) {
+  localStorage.removeItem('starlink_worker_url');
+  savedWorkerUrl = null;
+}
+
+const configuredWorkerUrl = isSafeWorkerEndpoint(runtimeCfg.WORKER_API_URL) ? runtimeCfg.WORKER_API_URL : '';
+const workerApiUrl = ref(savedWorkerUrl || configuredWorkerUrl || DEFAULT_WORKER_URL);
 
 const THEME_STORAGE_KEY = 'portfolio-theme-mode';
 const LOWEST_HEX_ZOOM = 6;
@@ -376,7 +399,7 @@ const MODE_FADE_MS = 220;
 const DEG2RAD = Math.PI / 180;
 const FOUR_PI = 4 * Math.PI;
 const LIVE_CHECK_MAINTENANCE = true;
-const CLIENT_VERSION = '2.13.0';
+const CLIENT_VERSION = '2.14.0';
 const STATUS_FROM_CODE = ['discounted', 'standard', 'congested', 'high_demand', 'sold_out'] as const;
 let lastTouchInteractionAt = 0;
 
@@ -1283,10 +1306,14 @@ function loadLeafletScript(): Promise<void> {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
     link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+    link.integrity = 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=';
+    link.crossOrigin = '';
     document.head.appendChild(link);
 
     const script = document.createElement('script');
     script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+    script.integrity = 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=';
+    script.crossOrigin = '';
     script.onload = () => resolve();
     document.head.appendChild(script);
   });
@@ -1653,8 +1680,8 @@ async function fetchSurchargeData() {
   await loadAllPointsFallback();
   if (fallbackAllPointsLoaded) return;
 
-  // 2. Secondary: Direct Supabase fetch if valid anon key configured
-  if (SUPABASE_ANON_KEY && SUPABASE_ANON_KEY !== 'public-anon-key' && !SUPABASE_ANON_KEY.includes('...')) {
+  // 2. Secondary: Direct Supabase fetch only if explicitly configured via runtime window.STARLINK_CONFIG
+  if (SUPABASE_URL && SUPABASE_ANON_KEY && SUPABASE_ANON_KEY !== 'public-anon-key' && !SUPABASE_ANON_KEY.includes('...')) {
     try {
       const resp = await fetch(`${SUPABASE_URL}/rest/v1/starlink_surcharges?select=*&order=sampled_at.desc`, {
         headers: {
@@ -1995,8 +2022,14 @@ function dropRadarPin(lat: number, lng: number, boundary?: any, isUnsampled?: bo
 }
 
 function saveWorkerUrl() {
-  localStorage.setItem('starlink_worker_url', workerApiUrl.value);
-  alert('Worker API URL updated to: ' + workerApiUrl.value);
+  const candidate = workerApiUrl.value.trim();
+  if (!isSafeWorkerEndpoint(candidate)) {
+    alert('Invalid Worker API URL. Must use HTTPS on *.workers.dev / tjhansen.net or localhost.');
+    return;
+  }
+  workerApiUrl.value = candidate;
+  localStorage.setItem('starlink_worker_url', candidate);
+  alert('Worker API URL updated to: ' + candidate);
 }
 
 function retryLiveWorkerCheck() {

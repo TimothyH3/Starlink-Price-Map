@@ -4,8 +4,7 @@ compatibility_date = "2024-09-25"
 compatibility_flags = ["nodejs_compat"]
 
 [vars]
-SUPABASE_URL = "https://lbwwynyvpvecgclvyqrv.supabase.co"
-ALLOWED_ORIGINS = "*"
+ALLOWED_ORIGINS = "https://tjhansen.net,https://www.tjhansen.net,https://timothyh3.github.io"
 
 [[d1_databases]]
 binding = "DB"

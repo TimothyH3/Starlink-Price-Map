@@ -49,17 +49,24 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
           WORKER_INGEST_URL: 'https://starlink-surcharge-worker.starlink-surcharge-map.workers.dev/api/ingest'
           WORKER_API_URL: 'https://starlink-surcharge-worker.starlink-surcharge-map.workers.dev/api/check-fee'
+          INPUT_HOTSPOTS_ONLY: ${{ github.event.inputs.hotspots_only }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          INPUT_BATCH_SIZE: ${{ github.event.inputs.batch_size }}
         run: |
           FLAGS=""
-          if [ "${{ github.event.inputs.hotspots_only }}" = "true" ]; then
+          if [ "$INPUT_HOTSPOTS_ONLY" = "true" ]; then
             FLAGS="$FLAGS --hotspots-only"
           fi
-          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
             FLAGS="$FLAGS --dry-run"
           fi
-          BATCH_SIZE="${{ github.event.inputs.batch_size || '12' }}"
+          case "$INPUT_BATCH_SIZE" in
+            ''|*[!0-9]*) BATCH_SIZE=12 ;;
+            *) BATCH_SIZE="$INPUT_BATCH_SIZE" ;;
+          esac
           python scripts/sample_demand.py --batch-size "$BATCH_SIZE" $FLAGS
 
       - name: Persist Sampling State

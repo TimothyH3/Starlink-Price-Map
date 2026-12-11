@@ -6,18 +6,52 @@
 (function () {
   'use strict';
 
+  const DEFAULT_WORKER_URL = 'https://starlink-surcharge-worker.starlink-surcharge-map.workers.dev/api/check-fee';
+
+  function isSafeWorkerEndpoint(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    try {
+      const u = new URL(rawUrl);
+      if (u.protocol === 'https:') {
+        return u.hostname === 'tjhansen.net' || u.hostname.endsWith('.workers.dev');
+      }
+      if (u.protocol === 'http:') {
+        return u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function escapeHtml(val) {
+    return String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   // Config: Override with window.STARLINK_CONFIG or localStorage if present
   let savedWorkerUrl = localStorage.getItem('starlink_worker_url');
   if (savedWorkerUrl && savedWorkerUrl.includes('tjhansen.workers.dev')) {
-    savedWorkerUrl = 'https://starlink-surcharge-worker.starlink-surcharge-map.workers.dev/api/check-fee';
+    savedWorkerUrl = DEFAULT_WORKER_URL;
     localStorage.setItem('starlink_worker_url', savedWorkerUrl);
   }
+  if (savedWorkerUrl && !isSafeWorkerEndpoint(savedWorkerUrl)) {
+    localStorage.removeItem('starlink_worker_url');
+    savedWorkerUrl = null;
+  }
 
-  const CONFIG = Object.assign({
-    SUPABASE_URL: 'https://lbwwynyvpvecgclvyqrv.supabase.co',
-    SUPABASE_ANON_KEY: 'eyJhbGciOi...',
-    WORKER_API_URL: savedWorkerUrl || (window.STARLINK_CONFIG && window.STARLINK_CONFIG.WORKER_API_URL) || 'https://starlink-surcharge-worker.starlink-surcharge-map.workers.dev/api/check-fee'
-  }, window.STARLINK_CONFIG || {});
+  const runtimeCfg = window.STARLINK_CONFIG || {};
+  const configuredWorkerUrl = isSafeWorkerEndpoint(runtimeCfg.WORKER_API_URL) ? runtimeCfg.WORKER_API_URL : '';
+
+  const CONFIG = {
+    SUPABASE_URL: typeof runtimeCfg.SUPABASE_URL === 'string' && runtimeCfg.SUPABASE_URL.startsWith('https://') ? runtimeCfg.SUPABASE_URL : '',
+    SUPABASE_ANON_KEY: typeof runtimeCfg.SUPABASE_ANON_KEY === 'string' ? runtimeCfg.SUPABASE_ANON_KEY : '',
+    WORKER_API_URL: savedWorkerUrl || configuredWorkerUrl || DEFAULT_WORKER_URL
+  };
 
   // State Management
   let map = null;
@@ -55,7 +89,7 @@
   const DEG2RAD = Math.PI / 180;
   const FOUR_PI = 4 * Math.PI;
   const LIVE_CHECK_MAINTENANCE = true;
-  const CLIENT_VERSION = '2.13.0';
+  const CLIENT_VERSION = '2.14.0';
   let lastTouchInteractionAt = 0;
   let isMobileDetailsExpanded = false;
 
@@ -1401,8 +1435,8 @@
     await loadAllPointsFallback();
     if (fallbackAllPointsLoaded) return;
 
-    // Secondary: Direct Supabase fetch if anon key is available
-    if (CONFIG.SUPABASE_ANON_KEY && !CONFIG.SUPABASE_ANON_KEY.includes('...')) {
+    // Secondary: Direct Supabase fetch only if explicitly configured via runtime window.STARLINK_CONFIG
+    if (CONFIG.SUPABASE_URL && CONFIG.SUPABASE_ANON_KEY && !CONFIG.SUPABASE_ANON_KEY.includes('...')) {
       try {
         const resp = await fetch(`${CONFIG.SUPABASE_URL}/rest/v1/starlink_surcharges?select=*&order=sampled_at.desc`, {
           headers: {
@@ -1708,11 +1742,11 @@
       <div class="pin-card">
         <div class="card-header-bar ${tierClass}">
           <div class="card-header-titles">
-            <span class="card-tier-label font-mono">${tierTitle}</span>
-            <span class="card-mobile-location font-sans">${cleanLocationName(pt.location_name)}</span>
+            <span class="card-tier-label font-mono">${escapeHtml(tierTitle)}</span>
+            <span class="card-mobile-location font-sans">${escapeHtml(cleanLocationName(pt.location_name))}</span>
           </div>
           <div class="card-header-right">
-            <span class="card-tier-fee font-mono">${feeDisplay}</span>
+            <span class="card-tier-fee font-mono">${escapeHtml(feeDisplay)}</span>
             <button type="button" class="mobile-card-close" aria-label="Close inspector">✕</button>
           </div>
         </div>
@@ -1727,27 +1761,27 @@
           <div class="card-body font-mono">
             <div class="prop-row">
               <span class="prop-name">BASE SERVICE PLAN:</span>
-              <span class="prop-value">${isUnsampled ? 'Awaiting check' : `${formatMoney(baseMonthly)}/mo`}</span>
+              <span class="prop-value">${isUnsampled ? 'Awaiting check' : escapeHtml(`${formatMoney(baseMonthly)}/mo`)}</span>
             </div>
             <div class="prop-row">
               <span class="prop-name">SERVICE PRICE ADJUSTMENT:</span>
-              <span class="prop-value font-sans" style="color: ${adjColor}; font-weight: 500;">${isUnsampled ? 'Awaiting check' : adjText}</span>
+              <span class="prop-value font-sans" style="color: ${adjColor}; font-weight: 500;">${isUnsampled ? 'Awaiting check' : escapeHtml(adjText)}</span>
             </div>
             <div class="prop-row" style="padding: 5px 0; border-top: 1px dashed var(--border-dashed); border-bottom: 1px dashed var(--border-dashed); font-weight: 600;">
               <span class="prop-name" style="color: var(--text-primary);">TOTAL MONTHLY SERVICE:</span>
-              <span class="prop-value" style="color: var(--accent); font-size: 0.85rem;">${isUnsampled ? 'PENDING' : `${formatMoney(totalMonthly)}/mo`}</span>
+              <span class="prop-value" style="color: var(--accent); font-size: 0.85rem;">${isUnsampled ? 'PENDING' : escapeHtml(`${formatMoney(totalMonthly)}/mo`)}</span>
             </div>
             <div class="prop-row">
               <span class="prop-name">ONE-TIME SURCHARGE:</span>
-              <span class="prop-value" style="color: ${surcharge > 0 ? 'var(--tier-high)' : 'var(--tier-discount)'}">${isUnsampled ? 'Pending' : (surcharge > 0 ? `+${formatMoney(surcharge)}` : '$0')}</span>
+              <span class="prop-value" style="color: ${surcharge > 0 ? 'var(--tier-high)' : 'var(--tier-discount)'}">${isUnsampled ? 'Pending' : escapeHtml(surcharge > 0 ? `+${formatMoney(surcharge)}` : '$0')}</span>
             </div>
             <div class="prop-row">
               <span class="prop-name">LOCATION:</span>
-              <span class="prop-value font-sans">${cleanLocationName(pt.location_name)}</span>
+              <span class="prop-value font-sans">${escapeHtml(cleanLocationName(pt.location_name))}</span>
             </div>
             <div class="prop-row">
               <span class="prop-name">LAST CHECKED:</span>
-              <span class="prop-value">${isUnsampled ? 'Awaiting check' : isPendingDetails ? 'Loading...' : formatDate(pt.last_checked || pt.sampled_at)}</span>
+              <span class="prop-value">${isUnsampled ? 'Awaiting check' : isPendingDetails ? 'Loading...' : escapeHtml(formatDate(pt.last_checked || pt.sampled_at))}</span>
             </div>
           </div>
           <div class="card-footer">
@@ -1971,17 +2005,17 @@
 
           <div class="error-detail-box">
             <div class="error-detail-title">FAILURE DIAGNOSTIC:</div>
-            <div class="error-detail-msg">${errorReason}</div>
+            <div class="error-detail-msg">${escapeHtml(errorReason)}</div>
             <div class="error-endpoint-row">
               <span>ENDPOINT PROBED:</span>
-              <code class="endpoint-code">${targetUrl}</code>
+              <code class="endpoint-code">${escapeHtml(targetUrl)}</code>
             </div>
           </div>
 
           <div class="worker-config-panel">
             <label class="config-label font-sans">Worker API Endpoint URL:</label>
             <div class="config-input-group">
-              <input type="text" id="input-worker-url" class="font-mono config-url-input" value="${CONFIG.WORKER_API_URL}" placeholder="http://localhost:8787/api/check-fee" />
+              <input type="text" id="input-worker-url" class="font-mono config-url-input" value="${escapeHtml(CONFIG.WORKER_API_URL)}" placeholder="http://localhost:8787/api/check-fee" />
               <button id="btn-save-worker-url" class="font-mono config-save-btn">SAVE</button>
             </div>
             <div class="config-help font-sans">
@@ -2004,10 +2038,13 @@
     if (saveBtn && urlInput) {
       saveBtn.addEventListener('click', function () {
         const newUrl = urlInput.value.trim();
-        if (newUrl) {
+        if (newUrl && isSafeWorkerEndpoint(newUrl)) {
           CONFIG.WORKER_API_URL = newUrl;
           localStorage.setItem('starlink_worker_url', newUrl);
           this.textContent = 'SAVED ✓';
+          setTimeout(() => { this.textContent = 'SAVE'; }, 1800);
+        } else {
+          this.textContent = 'INVALID';
           setTimeout(() => { this.textContent = 'SAVE'; }, 1800);
         }
       });
@@ -2064,12 +2101,17 @@
       return;
     }
 
-    dropdown.innerHTML = items.map((it, i) => `
-      <li class="search-dropdown-item" data-idx="${i}" data-lat="${it.lat}" data-lon="${it.lon}">
-        <div class="item-title font-sans">${it.display_name}</div>
-        <div class="item-sub font-mono">${parseFloat(it.lat).toFixed(4)}, ${parseFloat(it.lon).toFixed(4)}</div>
+    dropdown.innerHTML = items.map((it, i) => {
+      const safeLat = Number(it.lat);
+      const safeLon = Number(it.lon);
+      if (!Number.isFinite(safeLat) || !Number.isFinite(safeLon)) return '';
+      return `
+      <li class="search-dropdown-item" data-idx="${i}" data-lat="${safeLat}" data-lon="${safeLon}">
+        <div class="item-title font-sans">${escapeHtml(it.display_name)}</div>
+        <div class="item-sub font-mono">${safeLat.toFixed(4)}, ${safeLon.toFixed(4)}</div>
       </li>
-    `).join('');
+    `;
+    }).join('');
 
     dropdown.className = 'search-dropdown active';
 

@@ -27,12 +27,13 @@ import {
   computeH3Hierarchy
 } from './edgeCache';
 
-export const CLIENT_VERSION = '2.13.0';
+export const CLIENT_VERSION = '2.14.0';
 export const LIVE_CHECK_MAINTENANCE = true;
 
 export interface Env {
   SUPABASE_URL: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  ADMIN_API_KEY?: string;
   ALLOWED_ORIGINS?: string;
   DB?: D1Database;
 }
@@ -156,16 +157,155 @@ export function isWaterCoordinate(lat: number, lng: number): boolean {
   return false;
 }
 
+const VALID_STATUS_SET = new Set(['discounted', 'standard', 'congested', 'high_demand', 'sold_out']);
+const SAFE_DELETE_FILTER_RE = /^(id=eq\.\d+|location_name=like\.[A-Za-z0-9_.*%-]+|sample_type=eq\.[A-Za-z0-9_-]+)$/;
+const UTF8_ENCODER = new TextEncoder();
+
+function parseAllowedOrigin(request: Request, env: Env): string | null {
+  const origin = request.headers.get('Origin');
+  if (!origin) return null;
+
+  try {
+    const parsed = new URL(origin);
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return parsed.origin;
+    }
+
+    const configured = (env.ALLOWED_ORIGINS || 'https://tjhansen.net,https://www.tjhansen.net,https://timothyh3.github.io')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+
+    if (configured.includes('*') || configured.includes(parsed.origin)) {
+      return parsed.origin;
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+function buildCorsHeaders(request: Request, env: Env): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin'
+  };
+
+  const allowedOrigin = parseAllowedOrigin(request, env);
+  if (allowedOrigin) {
+    headers['Access-Control-Allow-Origin'] = allowedOrigin;
+    headers['Access-Control-Allow-Methods'] = 'GET, POST, DELETE, OPTIONS';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Admin-Key';
+    headers['Access-Control-Max-Age'] = '86400';
+    headers['Vary'] = 'Origin';
+  }
+
+  return headers;
+}
+
+async function timingSafeEqualStrings(a: string, b: string): Promise<boolean> {
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest('SHA-256', UTF8_ENCODER.encode(a)),
+    crypto.subtle.digest('SHA-256', UTF8_ENCODER.encode(b))
+  ]);
+  const viewA = new Uint8Array(digestA);
+  const viewB = new Uint8Array(digestB);
+  let diff = 0;
+  for (let i = 0; i < viewA.length; i++) {
+    diff |= viewA[i] ^ viewB[i];
+  }
+  return diff === 0;
+}
+
+function extractAdminToken(request: Request): string {
+  const authHeader = request.headers.get('Authorization') || '';
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (bearerMatch) {
+    return bearerMatch[1].trim();
+  }
+  return (request.headers.get('X-Admin-Key') || '').trim();
+}
+
+async function hasValidAdminAuth(request: Request, env: Env): Promise<boolean> {
+  const expected = env.ADMIN_API_KEY || '';
+  if (expected.length < 16) return false;
+  const provided = extractAdminToken(request);
+  if (!provided) return false;
+  return timingSafeEqualStrings(provided, expected);
+}
+
+async function requireAdminAuth(
+  request: Request,
+  env: Env,
+  corsHeaders: Record<string, string>
+): Promise<Response | null> {
+  const expected = env.ADMIN_API_KEY || '';
+  if (expected.length < 16) {
+    return new Response(
+      JSON.stringify({ error: 'Admin endpoint unavailable: ADMIN_API_KEY is not configured.' }),
+      { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+    );
+  }
+  if (!(await hasValidAdminAuth(request, env))) {
+    return new Response(
+      JSON.stringify({ error: 'Unauthorized' }),
+      { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+    );
+  }
+  return null;
+}
+
+function sanitizeIngestRecord(raw: any): any | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const lat = Number(raw.lat);
+  const lng = Number(raw.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    return null;
+  }
+  const status = typeof raw.status === 'string' && VALID_STATUS_SET.has(raw.status) ? raw.status : 'standard';
+  const baseFee = raw.base_service_fee != null ? Number(raw.base_service_fee) : 120;
+  const adj = raw.service_price_adjustment != null ? Number(raw.service_price_adjustment) : 0;
+  const totalFee = raw.total_monthly_fee ?? raw.monthly_service_fee ?? (baseFee + adj);
+  const totalNum = Number(totalFee);
+  const surchargeNum = raw.surcharge_amount != null ? Number(raw.surcharge_amount) : 0;
+
+  if (
+    !Number.isFinite(baseFee) || baseFee < 0 || baseFee > 10000 ||
+    !Number.isFinite(adj) || adj < -10000 || adj > 10000 ||
+    !Number.isFinite(totalNum) || totalNum < 0 || totalNum > 10000 ||
+    !Number.isFinite(surchargeNum) || surchargeNum < 0 || surchargeNum > 10000
+  ) {
+    return null;
+  }
+
+  return {
+    ...raw,
+    lat,
+    lng,
+    status,
+    base_service_fee: baseFee,
+    service_price_adjustment: adj,
+    total_monthly_fee: totalNum,
+    monthly_service_fee: totalNum,
+    surcharge_amount: surchargeNum,
+    location_name: typeof raw.location_name === 'string' ? raw.location_name.slice(0, 200) : undefined,
+    adjustment_description: typeof raw.adjustment_description === 'string' ? raw.adjustment_description.slice(0, 160) : 'Service Price Adjustment',
+    sample_type: typeof raw.sample_type === 'string' ? raw.sample_type.slice(0, 64) : undefined
+  };
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const corsHeaders: Record<string, string> = {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      'Access-Control-Max-Age': '86400'
-    };
+    const corsHeaders = buildCorsHeaders(request, env);
 
     if (request.method === 'OPTIONS') {
+      if (request.headers.get('Origin') && !corsHeaders['Access-Control-Allow-Origin']) {
+        return new Response(null, { status: 403, headers: corsHeaders });
+      }
       return new Response(null, { status: 204, headers: corsHeaders });
     }
 
@@ -173,23 +313,37 @@ export default {
     const pathname = url.pathname;
     const supabaseKey = env.SUPABASE_SERVICE_ROLE_KEY || '';
 
-    // Ingest batch endpoint
+    // Ingest batch endpoint (authenticated + bounded + schema-validated)
     if (request.method === 'POST' && (pathname === '/ingest' || pathname === '/api/ingest')) {
+      const authError = await requireAdminAuth(request, env, corsHeaders);
+      if (authError) return authError;
+
       try {
         const body = await request.json() as any;
-        const records = Array.isArray(body) ? body : (body.records || [body]);
+        const rawRecords = Array.isArray(body) ? body : (Array.isArray(body?.records) ? body.records : [body]);
+        if (rawRecords.length > 50) {
+          return new Response(
+            JSON.stringify({ error: 'Batch exceeds max 50 records per ingest request.' }),
+            { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          );
+        }
+
         let savedCount = 0;
+        let rejectedCount = 0;
         const savedRecords: any[] = [];
         const errors: string[] = [];
-        for (const rec of records) {
-          if (typeof rec.lat === 'number' && typeof rec.lng === 'number') {
-            const saveRes = await saveToSupabase(env, rec, supabaseKey, false);
-            if (saveRes.ok) {
-              savedCount++;
-              savedRecords.push(rec);
-            } else if (saveRes.error) {
-              errors.push(saveRes.error);
-            }
+        for (const candidate of rawRecords) {
+          const rec = sanitizeIngestRecord(candidate);
+          if (!rec) {
+            rejectedCount++;
+            continue;
+          }
+          const saveRes = await saveToSupabase(env, rec, supabaseKey, false);
+          if (saveRes.ok) {
+            savedCount++;
+            savedRecords.push(rec);
+          } else {
+            errors.push(`Upstream save failed (HTTP ${saveRes.status || 500})`);
           }
         }
         if (env.DB && savedRecords.length > 0) {
@@ -197,22 +351,32 @@ export default {
         }
         return new Response(
           JSON.stringify({
-            success: errors.length === 0,
+            success: errors.length === 0 && rejectedCount === 0,
             count: savedCount,
+            ...(rejectedCount > 0 ? { rejected: rejectedCount } : {}),
             ...(errors.length > 0 ? { errors } : {})
           }),
           { status: errors.length > 0 && savedCount === 0 ? 502 : 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
-      } catch (err: any) {
+      } catch {
         return new Response(
-          JSON.stringify({ error: err?.message || 'Failed to ingest records' }),
+          JSON.stringify({ error: 'Invalid JSON payload for ingest' }),
           { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
     }
 
-    // Cron diagnostic probe endpoint: triggers one automated scheduled sampling batch manually
+    // Cron diagnostic probe endpoint (POST + Admin Auth)
     if (pathname === '/api/cron-tick' || pathname === '/cron-tick') {
+      if (request.method !== 'POST') {
+        return new Response(
+          JSON.stringify({ error: 'Method not allowed. Use POST.' }),
+          { status: 405, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      const authError = await requireAdminAuth(request, env, corsHeaders);
+      if (authError) return authError;
+
       try {
         const tickResult = await runScheduledSampling(env);
         const hasDbFailure = tickResult.db_errors.length > 0 && tickResult.saved_count === 0;
@@ -226,15 +390,25 @@ export default {
           { status: hasDbFailure ? 502 : 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       } catch (err: any) {
+        console.error('Cron tick error:', err);
         return new Response(
-          JSON.stringify({ error: err?.message || 'Cron tick execution failed' }),
+          JSON.stringify({ error: 'Cron tick execution failed' }),
           { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
     }
 
-    // Database migration endpoint: synchronizes existing PostGIS rows to new tier definitions
+    // Database migration endpoint (POST + Admin Auth)
     if (pathname === '/api/migrate-thresholds' || pathname === '/migrate-thresholds') {
+      if (request.method !== 'POST') {
+        return new Response(
+          JSON.stringify({ error: 'Method not allowed. Use POST.' }),
+          { status: 405, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      const authError = await requireAdminAuth(request, env, corsHeaders);
+      if (authError) return authError;
+
       try {
         const migrationResult = await migrateSupabaseThresholds(env, supabaseKey);
         return new Response(
@@ -246,19 +420,30 @@ export default {
           { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       } catch (err: any) {
+        console.error('Threshold migration error:', err);
         return new Response(
-          JSON.stringify({ error: err?.message || 'Threshold migration failed' }),
+          JSON.stringify({ error: 'Threshold migration failed' }),
           { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
     }
 
-    // Administrative delete endpoint
+    // Administrative delete endpoint (Admin Auth + strict filter allowlist)
     if (request.method === 'DELETE' && (pathname === '/points' || pathname === '/api/points')) {
-      const deleteFilter = url.searchParams.get('filter');
-      if (!deleteFilter) {
+      const authError = await requireAdminAuth(request, env, corsHeaders);
+      if (authError) return authError;
+
+      if (!env.SUPABASE_URL || !supabaseKey) {
         return new Response(
-          JSON.stringify({ error: "Missing required 'filter' query parameter (e.g. location_name=like.86VG*)." }),
+          JSON.stringify({ error: 'Database credentials missing.' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      const deleteFilter = url.searchParams.get('filter');
+      if (!deleteFilter || !SAFE_DELETE_FILTER_RE.test(deleteFilter)) {
+        return new Response(
+          JSON.stringify({ error: 'Missing or disallowed filter parameter (expected id=eq.<num>, sample_type=eq.<val>, or location_name=like.<pattern>).' }),
           { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
@@ -278,56 +463,19 @@ export default {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' }
         });
       } catch (err: any) {
+        console.error('Delete records error:', err);
         return new Response(
-          JSON.stringify({ error: err?.message || 'Failed to delete records from Supabase' }),
+          JSON.stringify({ error: 'Failed to delete records from Supabase' }),
           { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
     }
 
-    if (request.method !== 'GET') {
-      return new Response(
-        JSON.stringify({ error: 'Method not allowed. Use GET, POST, or DELETE.' }),
-        { status: 405, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
-
-    // Health check
-    if (pathname === '/health' || pathname === '/') {
-      return new Response(
-        JSON.stringify({
-          status: 'ok',
-          service: 'starlink-service-cost-spatial-proxy',
-          client_version: CLIENT_VERSION,
-          maintenance: LIVE_CHECK_MAINTENANCE,
-          cron: 'active (every 10 min)',
-          time: new Date().toISOString()
-        }),
-        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
-      );
-    }
-
-    // Authoritative frontend version & maintenance signal (never cached)
-    if (pathname === '/client-version' || pathname === '/api/client-version') {
-      return new Response(
-        JSON.stringify({
-          version: CLIENT_VERSION,
-          maintenance: LIVE_CHECK_MAINTENANCE,
-          timestamp: new Date().toISOString()
-        }),
-        {
-          status: 200,
-          headers: {
-            ...corsHeaders,
-            'Content-Type': 'application/json',
-            'Cache-Control': 'no-store, no-cache, must-revalidate'
-          }
-        }
-      );
-    }
-
-    // D1 Edge Cache bootstrap, sync, and maintenance endpoint
+    // D1 Edge Cache bootstrap, sync, and maintenance endpoint (Admin Auth; mutations require POST)
     if (pathname === '/api/sync-d1' || pathname === '/sync-d1') {
+      const authError = await requireAdminAuth(request, env, corsHeaders);
+      if (authError) return authError;
+
       if (!env.DB) {
         return new Response(
           JSON.stringify({ error: 'D1 binding DB is not configured.' }),
@@ -335,6 +483,12 @@ export default {
         );
       }
       const action = url.searchParams.get('action') || 'status';
+      if (action !== 'status' && request.method !== 'POST') {
+        return new Response(
+          JSON.stringify({ error: 'Mutating sync-d1 actions require POST.' }),
+          { status: 405, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
       try {
         if (action === 'sync') {
           const startPage = Math.max(0, parseInt(url.searchParams.get('startPage') || '0', 10) || 0);
@@ -406,11 +560,53 @@ export default {
           { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
         );
       } catch (err: any) {
+        console.error('D1 sync action error:', err);
         return new Response(
-          JSON.stringify({ error: err?.message || 'D1 sync action failed' }),
+          JSON.stringify({ error: 'D1 sync action failed' }),
           { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
+    }
+
+    if (request.method !== 'GET') {
+      return new Response(
+        JSON.stringify({ error: 'Method not allowed.' }),
+        { status: 405, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // Health check
+    if (pathname === '/health' || pathname === '/') {
+      return new Response(
+        JSON.stringify({
+          status: 'ok',
+          service: 'starlink-service-cost-spatial-proxy',
+          client_version: CLIENT_VERSION,
+          maintenance: LIVE_CHECK_MAINTENANCE,
+          cron: 'active (every 10 min)',
+          time: new Date().toISOString()
+        }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    // Authoritative frontend version & maintenance signal (never cached)
+    if (pathname === '/client-version' || pathname === '/api/client-version') {
+      return new Response(
+        JSON.stringify({
+          version: CLIENT_VERSION,
+          maintenance: LIVE_CHECK_MAINTENANCE,
+          timestamp: new Date().toISOString()
+        }),
+        {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store, no-cache, must-revalidate'
+          }
+        }
+      );
     }
 
     // Deliver all ingested nodes (from D1 edge cache if populated, else Supabase)
@@ -438,11 +634,12 @@ export default {
     if (pathname === '/macro-hexes' || pathname === '/api/macro-hexes') {
       const resParam = url.searchParams.get('res');
       if (env.DB) {
+        const allowRefresh = url.searchParams.get('refresh') === '1' && await hasValidAdminAuth(request, env);
         const rawMacroJson = await getMacroHexesRawJson(
           env.DB,
           resParam,
           ctx,
-          url.searchParams.get('refresh') === '1'
+          allowRefresh
         );
         if (rawMacroJson) {
           return new Response(rawMacroJson, {

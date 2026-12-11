@@ -108,6 +108,7 @@ function parseArgs(argv) {
     maxReqGapMs: 5000,
     ingestBatch: 20,
     workerUrl: DEFAULT_WORKER_URL,
+    adminKey: process.env.ADMIN_API_KEY || '',
     stateFile: DEFAULT_STATE_FILE,
     limit: Infinity,
     dryRun: false,
@@ -615,13 +616,18 @@ async function probeStarlinkDirect(target, rateCtrl) {
   };
 }
 
-async function flushIngestBatch(workerUrl, records, dryRun) {
+async function flushIngestBatch(workerUrl, records, dryRun, adminKey) {
   if (records.length === 0) return { saved: 0, errors: [] };
   if (dryRun) return { saved: records.length, errors: [] };
 
+  const headers = { 'Content-Type': 'application/json' };
+  if (adminKey) {
+    headers['Authorization'] = `Bearer ${adminKey}`;
+  }
+
   const resp = await fetch(`${workerUrl}/api/ingest`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(records),
     signal: AbortSignal.timeout(25000)
   });
@@ -652,6 +658,10 @@ async function main() {
   if (opts.help) {
     printHelp();
     return;
+  }
+
+  if (!opts.dryRun && !opts.adminKey) {
+    throw new Error('Missing ADMIN_API_KEY environment variable. Set $env:ADMIN_API_KEY before running live backfill.');
   }
 
   console.log('Loading offline CONUS lattice and US county boundary polygons...');
@@ -727,7 +737,7 @@ async function main() {
 
     flushChain = flushChain.then(async () => {
       try {
-        const res = await flushIngestBatch(opts.workerUrl, batch, opts.dryRun);
+        const res = await flushIngestBatch(opts.workerUrl, batch, opts.dryRun, opts.adminKey);
         stats.savedTotal += res.saved;
         stats.ingestErrors += res.errors.length;
         if (res.errors.length > 0) {
@@ -824,7 +834,12 @@ async function main() {
   await drainPending();
   if (!opts.dryRun && stats.savedTotal > 0) {
     try {
-      await fetch(`${opts.workerUrl}/api/sync-d1?action=macros`, { signal: AbortSignal.timeout(15000) });
+      const hdrs = opts.adminKey ? { Authorization: `Bearer ${opts.adminKey}` } : {};
+      await fetch(`${opts.workerUrl}/api/sync-d1?action=macros`, {
+        method: 'POST',
+        headers: hdrs,
+        signal: AbortSignal.timeout(15000)
+      });
     } catch {}
   }
   state.stats = stats;
