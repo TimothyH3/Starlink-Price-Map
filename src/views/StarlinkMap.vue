@@ -418,7 +418,7 @@ const MODE_FADE_MS = 220;
 const DEG2RAD = Math.PI / 180;
 const FOUR_PI = 4 * Math.PI;
 const LIVE_CHECK_MAINTENANCE = true;
-const CLIENT_VERSION = '2.18.0';
+const CLIENT_VERSION = '2.19.0';
 const STATUS_FROM_CODE = ['discounted', 'standard', 'congested', 'high_demand', 'sold_out'] as const;
 let lastTouchInteractionAt = 0;
 
@@ -776,14 +776,13 @@ function getBannerClass(rec: SurchargeRecord): string {
 }
 
 function getStatusTitle(rec: SurchargeRecord): string {
-  if (rec.status === 'sold_out') return 'UNAVAILABLE';
+  if (rec.status === 'sold_out') return 'UNAVAILABLE (SOLD OUT)';
   const pricing = getPointPricing(rec);
   if (isPending(rec)) return 'UNSAMPLED CELL';
-  if ((pricing.surcharge || 0) > 0) return 'DEMAND SURCHARGE';
   const cost = pricing.total !== null ? pricing.total : 120;
-  if (cost >= 130) return '$130+';
-  if (cost > 55) return '$55–$130';
-  return '$0–$55';
+  if ((pricing.surcharge || 0) > 0 || cost >= 130) return 'CONGESTION ADJUSTED';
+  if (cost > 55) return 'STANDARD BASE RATE';
+  return 'CHEAPEST / DISCOUNTED';
 }
 
 function getAdjustmentText(rec: SurchargeRecord): string {

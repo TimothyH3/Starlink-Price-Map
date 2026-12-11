@@ -33,7 +33,7 @@ import {
   renderAnalyticsDashboardHtml
 } from './analytics';
 
-export const CLIENT_VERSION = '2.18.0';
+export const CLIENT_VERSION = '2.19.0';
 export const LIVE_CHECK_MAINTENANCE = true;
 
 export interface Env {

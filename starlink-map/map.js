@@ -89,7 +89,7 @@
   const DEG2RAD = Math.PI / 180;
   const FOUR_PI = 4 * Math.PI;
   const LIVE_CHECK_MAINTENANCE = true;
-  const CLIENT_VERSION = '2.18.0';
+  const CLIENT_VERSION = '2.19.0';
   let lastTouchInteractionAt = 0;
   let isMobileDetailsExpanded = false;
 
@@ -1757,11 +1757,10 @@
     }
 
     let tierTitle = isSold ? 'UNAVAILABLE (SOLD OUT)' :
-      surcharge > 0 ? 'DEMAND SURCHARGE' :
-        cost >= 130 ? '$130+ CONGESTION ADJUSTED' :
-          cost > 55 ? '$55–$130 STANDARD BASE RATE' :
-            isUnsampled ? 'UNSAMPLED CELL' :
-              '$0–$55 CHEAPEST / DISCOUNTED';
+      isUnsampled ? 'UNSAMPLED CELL' :
+        (surcharge > 0 || cost >= 130) ? 'CONGESTION ADJUSTED' :
+          cost > 55 ? 'STANDARD BASE RATE' :
+            'CHEAPEST / DISCOUNTED';
 
     let feeDisplay = isUnsampled ? 'PENDING' : `${formatMoney(totalMonthly)}/mo`;
 
