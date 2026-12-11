@@ -24,7 +24,9 @@ import {
   rebuildMacroSnapshots,
   warmRegionChunkCache,
   createPointsStreamResponse,
-  computeH3Hierarchy
+  computeH3Hierarchy,
+  normalizeEdgeRow,
+  NormalizedEdgeRow
 } from './edgeCache';
 
 import {
@@ -33,7 +35,7 @@ import {
   renderAnalyticsDashboardHtml
 } from './analytics';
 
-export const CLIENT_VERSION = '2.22.0';
+export const CLIENT_VERSION = '2.23.0';
 export const LIVE_CHECK_MAINTENANCE = false;
 
 export interface Env {
@@ -329,16 +331,38 @@ export default {
       const authError = await requireAdminAuth(request, env, corsHeaders);
       if (authError) return authError;
 
+      let body: any;
       try {
-        const body = await request.json() as any;
-        const rawRecords = Array.isArray(body) ? body : (Array.isArray(body?.records) ? body.records : [body]);
-        if (rawRecords.length > 50) {
-          return new Response(
-            JSON.stringify({ error: 'Batch exceeds max 50 records per ingest request.' }),
-            { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-          );
-        }
+        body = await request.json();
+      } catch {
+        return new Response(
+          JSON.stringify({ error: 'Invalid JSON payload for ingest' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
 
+      if (!body || typeof body !== 'object') {
+        return new Response(
+          JSON.stringify({ error: 'Invalid ingest body: expected JSON object or array of records.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      const rawRecords = Array.isArray(body) ? body : (Array.isArray(body.records) ? body.records : [body]);
+      if (rawRecords.length === 0) {
+        return new Response(
+          JSON.stringify({ error: 'Empty ingest batch.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      if (rawRecords.length > 45) {
+        return new Response(
+          JSON.stringify({ error: 'Batch exceeds max 45 records per ingest request.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      try {
         let savedCount = 0;
         let rejectedCount = 0;
         const savedRecords: any[] = [];
@@ -352,27 +376,45 @@ export default {
           const saveRes = await saveToSupabase(env, rec, supabaseKey, false);
           if (saveRes.ok) {
             savedCount++;
+            const syncedIso = new Date().toISOString();
+            rec.sampled_at = syncedIso;
+            rec.last_checked = syncedIso;
             savedRecords.push(rec);
           } else {
             errors.push(`Upstream save failed (HTTP ${saveRes.status || 500})`);
           }
         }
+
+        invalidateSupabaseDeltaCache();
+
+        let d1Synced = true;
+        let d1Warning: string | undefined;
         if (env.DB && savedRecords.length > 0) {
-          await upsertEdgePoints(env.DB, savedRecords, { markDirty: true });
+          try {
+            await upsertEdgePoints(env.DB, savedRecords, { markDirty: true });
+          } catch (d1Err: any) {
+            d1Synced = false;
+            d1Warning = d1Err?.message || 'D1 edge mirror skipped';
+            console.warn('Ingest D1 mirror skipped:', d1Err);
+          }
         }
+
         return new Response(
           JSON.stringify({
             success: errors.length === 0 && rejectedCount === 0,
             count: savedCount,
+            d1Synced,
+            ...(d1Warning ? { d1Warning } : {}),
             ...(rejectedCount > 0 ? { rejected: rejectedCount } : {}),
             ...(errors.length > 0 ? { errors } : {})
           }),
-          { status: errors.length > 0 && savedCount === 0 ? 502 : 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          { status: errors.length > 0 && savedCount === 0 ? 502 : 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
         );
-      } catch {
+      } catch (err: any) {
+        console.error('Ingest execution error:', err);
         return new Response(
-          JSON.stringify({ error: 'Invalid JSON payload for ingest' }),
-          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          JSON.stringify({ error: err?.message || 'Ingest failed' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
     }
@@ -639,11 +681,12 @@ export default {
       );
     }
 
-    // Deliver all ingested nodes (from D1 edge cache if populated, else Supabase)
+    // Deliver all ingested nodes (from D1 edge cache + Supabase delta if newer, else Supabase)
     if (pathname === '/points' || pathname === '/api/points') {
       const compact = url.searchParams.get('format') === 'compact';
       if (env.DB) {
-        const streamed = await createPointsStreamResponse(env.DB, compact, corsHeaders);
+        const delta = await getSupabaseDeltaOverlay(env, env.DB, supabaseKey);
+        const streamed = await createPointsStreamResponse(env.DB, compact, corsHeaders, delta.byR5);
         if (streamed) return streamed;
       }
       const points = await fetchPointsFromSupabase(env);
@@ -654,7 +697,7 @@ export default {
           headers: {
             ...corsHeaders,
             'Content-Type': 'application/json',
-            'Cache-Control': 'public, max-age=60, s-maxage=300'
+            'Cache-Control': 'no-store'
           }
         }
       );
@@ -677,7 +720,7 @@ export default {
             headers: {
               ...corsHeaders,
               'Content-Type': 'application/json',
-              'Cache-Control': 'public, max-age=60, s-maxage=300'
+              'Cache-Control': 'no-store'
             }
           });
         }
@@ -696,7 +739,7 @@ export default {
           headers: {
             ...corsHeaders,
             'Content-Type': 'application/json',
-            'Cache-Control': 'public, max-age=30, s-maxage=60'
+            'Cache-Control': 'no-store'
           }
         }
       );
@@ -707,7 +750,7 @@ export default {
       if (!env.DB) {
         return new Response(
           JSON.stringify({ format: 'tuple', chunks: {}, fallbackRequired: true }),
-          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
         );
       }
       try {
@@ -715,16 +758,18 @@ export default {
           .split(',')
           .map(s => s.trim())
           .filter(Boolean);
+        const delta = await getSupabaseDeltaOverlay(env, env.DB, supabaseKey);
         const jsonStr = await getRegionalChunksJson(env.DB, rawKeys, {
           ctx,
-          bestEffortCacheWrite: true
+          bestEffortCacheWrite: true,
+          deltaByR2: delta.byR2
         });
         return new Response(jsonStr, {
           status: 200,
           headers: {
             ...corsHeaders,
             'Content-Type': 'application/json',
-            'Cache-Control': 'public, max-age=60, s-maxage=300'
+            'Cache-Control': 'no-store'
           }
         });
       } catch (err) {
@@ -736,16 +781,35 @@ export default {
       }
     }
 
-    // On-demand single hex metadata lookup (D1 indexed PK read -> PostGIS fallback)
+    // On-demand single hex metadata lookup (D1 indexed PK read + Supabase delta overlay -> PostGIS fallback)
     if (pathname === '/point-details' || pathname === '/api/point-details') {
       const h3Param = url.searchParams.get('h3');
       const latParam = url.searchParams.get('lat');
       const lngParam = url.searchParams.get('lng');
       const lat = latParam ? parseFloat(latParam) : null;
       const lng = lngParam ? parseFloat(lngParam) : null;
+      const cleanH3 = h3Param && /^[0-9a-f]{15}$/i.test(h3Param.trim()) ? h3Param.trim() : null;
+      const targetH3 = cleanH3 || (lat !== null && lng !== null && Number.isFinite(lat) && Number.isFinite(lng) ? (computeH3Hierarchy(lat, lng)?.r5 || null) : null);
 
       if (env.DB) {
-        const edgeRow = await getEdgePointDetails(env.DB, h3Param, lat, lng);
+        const [edgeRow, delta] = await Promise.all([
+          getEdgePointDetails(env.DB, targetH3, lat, lng),
+          getSupabaseDeltaOverlay(env, env.DB, supabaseKey)
+        ]);
+        const deltaRow = targetH3 ? delta.byR5.get(targetH3) : undefined;
+        if (deltaRow && (!edgeRow || Date.parse(deltaRow.sampled_at) >= Date.parse(edgeRow.sampled_at || ''))) {
+          return new Response(
+            JSON.stringify({ found: true, ...formatEdgePointFromNormalized(deltaRow) }),
+            {
+              status: 200,
+              headers: {
+                ...corsHeaders,
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store'
+              }
+            }
+          );
+        }
         if (edgeRow) {
           return new Response(
             JSON.stringify({ found: true, ...edgeRow }),
@@ -754,7 +818,7 @@ export default {
               headers: {
                 ...corsHeaders,
                 'Content-Type': 'application/json',
-                'Cache-Control': 'public, max-age=60, s-maxage=300'
+                'Cache-Control': 'no-store'
               }
             }
           );
@@ -764,7 +828,6 @@ export default {
       if (lat !== null && lng !== null && Number.isFinite(lat) && Number.isFinite(lng) && env.SUPABASE_URL && supabaseKey) {
         const starlinkVerifyUrl = `https://www.starlink.com/residential?serviceAddress=${lat.toFixed(4)},${lng.toFixed(4)}`;
         const nearest = await queryPostGISProximity(env, lat, lng, starlinkVerifyUrl, supabaseKey);
-        const targetH3 = h3Param || computeH3Hierarchy(lat, lng)?.r5 || null;
         if (nearest) {
           const nearestH3 = computeH3Hierarchy(nearest.lat, nearest.lng)?.r5 || null;
           if (!targetH3 || nearestH3 === targetH3) {
@@ -777,7 +840,7 @@ export default {
             }
             return new Response(
               JSON.stringify({ found: true, ...nearest, h3Index: nearestH3 }),
-              { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60' } }
+              { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
             );
           }
         }
@@ -878,9 +941,9 @@ export default {
     if (!result) {
       result = await probeStarlinkLive(lat, lng, starlinkVerifyUrl);
 
-      // Save verified live result into Supabase in background
+      // Persist verified live result before returning so reloads reflect updated state immediately
       if (result && result.source === 'verified_live' && env.SUPABASE_URL && supabaseKey) {
-        ctx.waitUntil(saveToSupabase(env, result, supabaseKey));
+        await saveToSupabase(env, result, supabaseKey);
       }
     }
 
@@ -909,7 +972,7 @@ export default {
         headers: {
           ...corsHeaders,
           'Content-Type': 'application/json',
-          'Cache-Control': finalResult.source === 'verified_live' ? 'public, max-age=3600' : 'public, max-age=60'
+          'Cache-Control': 'no-store'
         }
       }
     );
@@ -1450,9 +1513,15 @@ async function saveToSupabase(
       console.warn('Supabase upsert warning:', resp.status, errText);
       return { ok: false, status: resp.status, error: `HTTP ${resp.status}: ${errText}` };
     }
+    invalidateSupabaseDeltaCache();
     if (syncEdge && env.DB) {
       try {
-        await upsertEdgePoints(env.DB, [result], { markDirty: true });
+        const syncedIso = new Date().toISOString();
+        await upsertEdgePoints(
+          env.DB,
+          [{ ...result, sampled_at: syncedIso, last_checked: syncedIso }],
+          { markDirty: true }
+        );
       } catch (d1Err) {
         console.warn('D1 mirror write skipped:', d1Err);
       }
@@ -1481,6 +1550,113 @@ async function pingSupabaseTable(env: Env, apiKey: string): Promise<boolean> {
   } catch (err) {
     console.warn('Supabase keep-alive heartbeat failed:', err);
     return false;
+  }
+}
+
+let cachedDeltaState: {
+  fetchedAt: number;
+  d1MaxTs: string;
+  byR5: Map<string, NormalizedEdgeRow>;
+  byR2: Map<string, NormalizedEdgeRow[]>;
+} | null = null;
+
+function invalidateSupabaseDeltaCache(): void {
+  cachedDeltaState = null;
+}
+
+function formatEdgePointFromNormalized(norm: NormalizedEdgeRow): any {
+  return {
+    h3Index: norm.r5,
+    lat: norm.lat,
+    lng: norm.lng,
+    base_service_fee: norm.base_fee,
+    service_price_adjustment: norm.adj,
+    total_monthly_fee: norm.total_fee,
+    monthly_service_fee: norm.total_fee,
+    surcharge_amount: norm.surcharge,
+    status: norm.status,
+    adjustment_description: norm.adj_desc,
+    location_name: norm.location_name,
+    sampled_at: norm.sampled_at,
+    last_checked: norm.last_checked,
+    sample_type: norm.sample_type,
+    source: 'supabase_delta'
+  };
+}
+
+/**
+ * Fetches only Supabase rows newer than D1 `edge_points` MAX(sampled_at) so reloads always reflect
+ * recent live checks or backfill ingest batches even when D1 write quota is exhausted.
+ */
+async function getSupabaseDeltaOverlay(
+  env: Env,
+  db: D1Database,
+  apiKey: string
+): Promise<{ byR5: Map<string, NormalizedEdgeRow>; byR2: Map<string, NormalizedEdgeRow[]> }> {
+  const empty = {
+    byR5: new Map<string, NormalizedEdgeRow>(),
+    byR2: new Map<string, NormalizedEdgeRow[]>()
+  };
+  if (!env.SUPABASE_URL || !apiKey) return empty;
+
+  try {
+    const maxRow = await db.prepare('SELECT MAX(sampled_at) AS max_ts FROM edge_points').first<{ max_ts: string | null }>();
+    const d1MaxTs = maxRow?.max_ts || '';
+    if (!d1MaxTs) return empty;
+
+    const nowMs = Date.now();
+    if (cachedDeltaState && cachedDeltaState.d1MaxTs === d1MaxTs && (nowMs - cachedDeltaState.fetchedAt) < 10_000) {
+      return { byR5: cachedDeltaState.byR5, byR2: cachedDeltaState.byR2 };
+    }
+
+    const parsedMax = Date.parse(d1MaxTs);
+    const sinceIso = Number.isFinite(parsedMax) ? new Date(parsedMax + 500).toISOString() : d1MaxTs;
+    const baseUrl = env.SUPABASE_URL.replace(/\/$/, '');
+    const cols = 'lat,lng,base_service_fee,service_price_adjustment,total_monthly_fee,monthly_service_fee,surcharge_amount,status,adjustment_description,location_name,sampled_at,last_checked,sample_type';
+
+    const byR5 = new Map<string, NormalizedEdgeRow>();
+    const byR2 = new Map<string, NormalizedEdgeRow[]>();
+    const PAGE_SIZE = 1000;
+    const MAX_PAGES = 6;
+
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const offset = page * PAGE_SIZE;
+      const url = `${baseUrl}/rest/v1/starlink_surcharges?select=${encodeURIComponent(cols)}&sampled_at=gt.${encodeURIComponent(sinceIso)}&order=sampled_at.desc&limit=${PAGE_SIZE}&offset=${offset}`;
+      const resp = await fetch(url, {
+        headers: {
+          apikey: apiKey,
+          Authorization: `Bearer ${apiKey}`
+        }
+      });
+      if (!resp.ok) break;
+      const batch = await resp.json();
+      if (!Array.isArray(batch) || batch.length === 0) break;
+
+      for (const raw of batch) {
+        const norm = normalizeEdgeRow(raw);
+        if (!norm) continue;
+        const prev = byR5.get(norm.r5);
+        if (!prev || norm.sampled_at >= prev.sampled_at) {
+          byR5.set(norm.r5, norm);
+        }
+      }
+      if (batch.length < PAGE_SIZE) break;
+    }
+
+    for (const norm of byR5.values()) {
+      let list = byR2.get(norm.r2);
+      if (!list) {
+        list = [];
+        byR2.set(norm.r2, list);
+      }
+      list.push(norm);
+    }
+
+    cachedDeltaState = { fetchedAt: nowMs, d1MaxTs, byR5, byR2 };
+    return { byR5, byR2 };
+  } catch (err) {
+    console.warn('Supabase delta overlay lookup skipped:', err);
+    return empty;
   }
 }
 

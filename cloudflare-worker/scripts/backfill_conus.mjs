@@ -670,7 +670,10 @@ async function main() {
   const state = loadState(opts.stateFile);
 
   console.log(`Fetching existing points from ${opts.workerUrl}/api/points?format=compact ...`);
-  const ptsResp = await fetch(`${opts.workerUrl}/api/points?format=compact`, { signal: AbortSignal.timeout(30000) });
+  const ptsResp = await fetch(`${opts.workerUrl}/api/points?format=compact&ts=${Date.now()}`, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(30000)
+  });
   if (!ptsResp.ok) {
     throw new Error(`Failed to fetch existing points: HTTP ${ptsResp.status}`);
   }

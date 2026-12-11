@@ -421,7 +421,7 @@ const MODE_FADE_MS = 220;
 const DEG2RAD = Math.PI / 180;
 const FOUR_PI = 4 * Math.PI;
 const LIVE_CHECK_MAINTENANCE = false;
-const CLIENT_VERSION = '2.22.0';
+const CLIENT_VERSION = '2.23.0';
 const CHUNK_BATCH_SIZE = 10;
 const CHUNK_MAX_CONCURRENCY = 2;
 const STATUS_FROM_CODE = ['discounted', 'standard', 'congested', 'high_demand', 'sold_out'] as const;
@@ -1610,7 +1610,9 @@ async function fetchRegionalChunkKeys(rawKeys: string[]): Promise<boolean> {
 
   const ingestChunkBatch = async (batch: string[]): Promise<boolean> => {
     try {
-      const resp = await fetch(`${origin}/api/chunks?keys=${encodeURIComponent(batch.join(','))}`);
+      const resp = await fetch(`${origin}/api/chunks?keys=${encodeURIComponent(batch.join(','))}`, {
+        cache: 'no-store'
+      });
       if (resp.ok) {
         const data = await resp.json();
         if (data && data.fallbackRequired) {
@@ -1713,7 +1715,7 @@ async function fetchPointDetailsFromEdge(cellKey: string, lat: number, lng: numb
     if (cellKey) params.set('h3', cellKey);
     if (Number.isFinite(lat)) params.set('lat', String(lat));
     if (Number.isFinite(lng)) params.set('lng', String(lng));
-    const resp = await fetch(`${origin}/api/point-details?${params.toString()}`);
+    const resp = await fetch(`${origin}/api/point-details?${params.toString()}`, { cache: 'no-store' });
     if (!resp.ok) return null;
     const data = await resp.json();
     if (!data || !data.found) return null;
@@ -1727,7 +1729,7 @@ async function loadAllPointsFallback() {
   if (fallbackAllPointsLoaded) return;
   const origin = getWorkerOrigin();
   try {
-    const pResp = await fetch(`${origin}/api/points?format=compact&v=${CLIENT_VERSION}`);
+    const pResp = await fetch(`${origin}/api/points?format=compact&v=${CLIENT_VERSION}`, { cache: 'no-store' });
     if (pResp.ok) {
       const data = await pResp.json();
       if (Array.isArray(data) && data.length > 0) {
@@ -1752,7 +1754,7 @@ async function fetchSurchargeData() {
   const origin = getWorkerOrigin();
   const macroUrl = `${origin}/api/macro-hexes?v=${CLIENT_VERSION}`;
   try {
-    const mResp = await fetch(macroUrl).catch(err => {
+    const mResp = await fetch(macroUrl, { cache: 'no-store' }).catch(err => {
       console.warn('Worker macro hexes fetch failed:', err);
       return null;
     });
@@ -2091,6 +2093,11 @@ function inspectPoint(node: SurchargeRecord) {
   if (node.detailsLoaded === false) {
     const key = node.cellKey || snapped.cellKey;
     fetchPointDetailsFromEdge(key, snapped.centerLat, snapped.centerLng).then(hydrated => {
+      if (hydrated) {
+        rebuildSurchargeArray();
+        computeStats();
+        renderMarkers();
+      }
       if (
         hydrated &&
         inspectedLocation.value &&
@@ -2173,13 +2180,14 @@ async function triggerLiveWorkerCheck(lat: number, lng: number) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
 
-    const resp = await fetch(targetUrl, { signal: controller.signal });
+    const resp = await fetch(targetUrl, { signal: controller.signal, cache: 'no-store' });
     clearTimeout(timeoutId);
 
     if (resp.ok) {
       const result = await resp.json();
       if (result.source === 'verified_live' || result.source === 'postgis_cache') {
         const updatedRecord: SurchargeRecord = {
+          h3Index: inspectedLocation.value?.h3Index || inspectedLocation.value?.cellKey,
           lat: result.lat,
           lng: result.lng,
           base_service_fee: result.base_service_fee,

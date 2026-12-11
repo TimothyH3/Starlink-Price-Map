@@ -88,7 +88,7 @@ function normalizeIso(raw: string | null | undefined, fallbackIso: string): stri
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : fallbackIso;
 }
 
-export function normalizeEdgeRow(rec: EdgePointInput): {
+export type NormalizedEdgeRow = {
   r5: string;
   r4: string;
   r3: string;
@@ -105,7 +105,9 @@ export function normalizeEdgeRow(rec: EdgePointInput): {
   sampled_at: string;
   last_checked: string;
   sample_type: string;
-} | null {
+};
+
+export function normalizeEdgeRow(rec: EdgePointInput): NormalizedEdgeRow | null {
   const lat = Number(rec.lat);
   const lng = Number(rec.lng);
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
@@ -222,13 +224,13 @@ export async function upsertEdgePoints(
         db
           .prepare(
             `INSERT INTO chunk_cache (cache_key, payload, dirty, updated_at) VALUES (?, '[]', 1, ?) ` +
-            `ON CONFLICT(cache_key) DO UPDATE SET dirty = 1`
+            `ON CONFLICT(cache_key) DO UPDATE SET dirty = 1 WHERE chunk_cache.dirty != 1`
           )
           .bind(`chunk:${r2}`, nowIso)
       );
     }
     stmts.push(
-      db.prepare(`UPDATE chunk_cache SET dirty = 1 WHERE cache_key IN ('macro:2','macro:3','macro:4')`)
+      db.prepare(`UPDATE chunk_cache SET dirty = 1 WHERE cache_key IN ('macro:2','macro:3','macro:4') AND dirty != 1`)
     );
   }
 
@@ -262,6 +264,34 @@ function serializeCompactChunk(rows: Array<{
 export interface RegionalChunksOptions {
   ctx?: ExecutionContext;
   bestEffortCacheWrite?: boolean;
+  deltaByR2?: Map<string, NormalizedEdgeRow[]>;
+}
+
+function mergeChunkPayloadWithDelta(payloadJson: string, deltas: NormalizedEdgeRow[]): string {
+  let tuples: any[] = [];
+  try {
+    const parsed = JSON.parse(payloadJson || '[]');
+    if (Array.isArray(parsed)) tuples = parsed;
+  } catch {
+    tuples = [];
+  }
+  const byR5 = new Map<string, any[]>();
+  for (const item of tuples) {
+    if (Array.isArray(item) && typeof item[0] === 'string') {
+      byR5.set(item[0], item);
+    }
+  }
+  for (const d of deltas) {
+    byR5.set(d.r5, [
+      d.r5,
+      round4(d.lat),
+      round4(d.lng),
+      Number(d.total_fee),
+      Number(d.surcharge) || 0,
+      STATUS_CODES[d.status] ?? 1
+    ]);
+  }
+  return JSON.stringify(Array.from(byR5.values()));
 }
 
 async function persistChunkCacheWrites(
@@ -379,7 +409,11 @@ export async function getRegionalChunksJson(
 
   const parts: string[] = [];
   for (const r2 of keys) {
-    const payload = existingMap.get(`chunk:${r2}`)?.payload || '[]';
+    let payload = existingMap.get(`chunk:${r2}`)?.payload || '[]';
+    const deltaList = options.deltaByR2?.get(r2);
+    if (deltaList && deltaList.length > 0) {
+      payload = mergeChunkPayloadWithDelta(payload, deltaList);
+    }
     parts.push(`"${r2}":${payload}`);
   }
 
@@ -643,6 +677,8 @@ export async function rebuildMacroSnapshots(db: D1Database): Promise<EdgeStatsMe
   return bundle.statsMeta;
 }
 
+let lastMacroRebuildAttemptAt = 0;
+
 /**
  * Serves precalculated macro hexes directly from D1 `chunk_cache` without parsing or recomputing polygons,
  * scheduling a background refresh via `waitUntil` if dirty and past throttle window.
@@ -685,8 +721,10 @@ export async function getMacroHexesRawJson(
   }
 
   const isDirty = m2.dirty === 1 || m3.dirty === 1 || m4.dirty === 1;
-  const ageMs = Date.now() - Date.parse(m4.updated_at || '1970-01-01T00:00:00Z');
-  if (ctx && isDirty && ageMs > 15 * 60 * 1000) {
+  const nowMs = Date.now();
+  const ageMs = nowMs - Date.parse(m4.updated_at || '1970-01-01T00:00:00Z');
+  if (ctx && isDirty && ageMs > 120 * 1000 && (nowMs - lastMacroRebuildAttemptAt) > 120 * 1000) {
+    lastMacroRebuildAttemptAt = nowMs;
     ctx.waitUntil(
       buildMacroSnapshotBundle(db, true).catch(err => console.warn('Background macro rebuild skipped:', err))
     );
@@ -786,15 +824,17 @@ export async function warmRegionChunkCache(
 }
 
 /**
- * Streams all `edge_points` rows as JSON from D1 in bounded pages to avoid hitting memory/CPU limits.
+ * Streams all `edge_points` rows as JSON from D1 in bounded pages to avoid hitting memory/CPU limits,
+ * seamlessly overlaying any newer Supabase delta rows when D1 write quota prevented live sync.
  */
 export async function createPointsStreamResponse(
   db: D1Database,
   compact: boolean,
-  corsHeaders: Record<string, string>
+  corsHeaders: Record<string, string>,
+  deltaByR5?: Map<string, NormalizedEdgeRow>
 ): Promise<Response | null> {
   const countRow = await db.prepare(`SELECT COUNT(*) AS cnt FROM edge_points`).first<{ cnt: number }>();
-  if (!countRow || Number(countRow.cnt) === 0) {
+  if ((!countRow || Number(countRow.cnt) === 0) && (!deltaByR5 || deltaByR5.size === 0)) {
     return null;
   }
 
@@ -810,14 +850,18 @@ export async function createPointsStreamResponse(
         for (let offset = 0; offset < 60000; offset += PAGE) {
           const sql = compact
             ? `SELECT h3_r5, lat, lng, total_fee, surcharge, status FROM edge_points ORDER BY sampled_at DESC LIMIT ? OFFSET ?`
-            : `SELECT lat, lng, base_fee AS base_service_fee, adj AS service_price_adjustment, total_fee AS total_monthly_fee, total_fee AS monthly_service_fee, surcharge AS surcharge_amount, status, adj_desc AS adjustment_description, location_name, sampled_at, last_checked, sample_type FROM edge_points ORDER BY sampled_at DESC LIMIT ? OFFSET ?`;
+            : `SELECT h3_r5, lat, lng, base_fee AS base_service_fee, adj AS service_price_adjustment, total_fee AS total_monthly_fee, total_fee AS monthly_service_fee, surcharge AS surcharge_amount, status, adj_desc AS adjustment_description, location_name, sampled_at, last_checked, sample_type FROM edge_points ORDER BY sampled_at DESC LIMIT ? OFFSET ?`;
 
           const res = await db.prepare(sql).bind(PAGE, offset).all<any>();
           const batch = res.results || [];
           if (batch.length === 0) break;
 
+          const filtered = deltaByR5 && deltaByR5.size > 0
+            ? batch.filter((r: any) => !deltaByR5.has(r.h3_r5))
+            : batch;
+
           const serialized = compact
-            ? batch
+            ? filtered
                 .map((r: any) =>
                   JSON.stringify([
                     r.h3_r5,
@@ -829,7 +873,12 @@ export async function createPointsStreamResponse(
                   ])
                 )
                 .join(',')
-            : batch.map((r: any) => JSON.stringify(r)).join(',');
+            : filtered
+                .map((r: any) => {
+                  const { h3_r5: _drop, ...rest } = r;
+                  return JSON.stringify(rest);
+                })
+                .join(',');
 
           if (serialized.length > 0) {
             controller.enqueue(encoder.encode(first ? serialized : `,${serialized}`));
@@ -837,6 +886,46 @@ export async function createPointsStreamResponse(
           }
 
           if (batch.length < PAGE) break;
+        }
+
+        if (deltaByR5 && deltaByR5.size > 0) {
+          const deltaList = Array.from(deltaByR5.values());
+          const serializedDelta = compact
+            ? deltaList
+                .map(d =>
+                  JSON.stringify([
+                    d.r5,
+                    round4(d.lat),
+                    round4(d.lng),
+                    Number(d.total_fee),
+                    Number(d.surcharge) || 0,
+                    STATUS_CODES[d.status] ?? 1
+                  ])
+                )
+                .join(',')
+            : deltaList
+                .map(d =>
+                  JSON.stringify({
+                    lat: d.lat,
+                    lng: d.lng,
+                    base_service_fee: d.base_fee,
+                    service_price_adjustment: d.adj,
+                    total_monthly_fee: d.total_fee,
+                    monthly_service_fee: d.total_fee,
+                    surcharge_amount: d.surcharge,
+                    status: d.status,
+                    adjustment_description: d.adj_desc,
+                    location_name: d.location_name,
+                    sampled_at: d.sampled_at,
+                    last_checked: d.last_checked,
+                    sample_type: d.sample_type
+                  })
+                )
+                .join(',');
+
+          if (serializedDelta.length > 0) {
+            controller.enqueue(encoder.encode(first ? serializedDelta : `,${serializedDelta}`));
+          }
         }
 
         controller.enqueue(encoder.encode(']'));
@@ -852,7 +941,7 @@ export async function createPointsStreamResponse(
     headers: {
       ...corsHeaders,
       'Content-Type': 'application/json',
-      'Cache-Control': 'public, max-age=60, s-maxage=300'
+      'Cache-Control': 'no-store'
     }
   });
 }

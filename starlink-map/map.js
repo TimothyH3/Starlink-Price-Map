@@ -89,7 +89,7 @@
   const DEG2RAD = Math.PI / 180;
   const FOUR_PI = 4 * Math.PI;
   const LIVE_CHECK_MAINTENANCE = false;
-  const CLIENT_VERSION = '2.22.0';
+  const CLIENT_VERSION = '2.23.0';
   const CHUNK_BATCH_SIZE = 10;
   const CHUNK_MAX_CONCURRENCY = 2;
   let lastTouchInteractionAt = 0;
@@ -1334,7 +1334,9 @@
 
     const ingestChunkBatch = async (batch) => {
       try {
-        const resp = await fetch(`${origin}/api/chunks?keys=${encodeURIComponent(batch.join(','))}`);
+        const resp = await fetch(`${origin}/api/chunks?keys=${encodeURIComponent(batch.join(','))}`, {
+          cache: 'no-store'
+        });
         if (resp.ok) {
           const data = await resp.json();
           if (data && data.fallbackRequired) {
@@ -1438,7 +1440,7 @@
       if (cellKey) params.set('h3', cellKey);
       if (Number.isFinite(lat)) params.set('lat', String(lat));
       if (Number.isFinite(lng)) params.set('lng', String(lng));
-      const resp = await fetch(`${origin}/api/point-details?${params.toString()}`);
+      const resp = await fetch(`${origin}/api/point-details?${params.toString()}`, { cache: 'no-store' });
       if (!resp.ok) return null;
       const data = await resp.json();
       if (!data || !data.found) return null;
@@ -1452,7 +1454,7 @@
     if (fallbackAllPointsLoaded) return;
     const origin = getWorkerOrigin();
     try {
-      const pResp = await fetch(`${origin}/api/points?format=compact&v=${CLIENT_VERSION}`);
+      const pResp = await fetch(`${origin}/api/points?format=compact&v=${CLIENT_VERSION}`, { cache: 'no-store' });
       if (pResp.ok) {
         const data = await pResp.json();
         if (Array.isArray(data) && data.length > 0) {
@@ -1484,7 +1486,7 @@
     const origin = getWorkerOrigin();
     const macroUrl = `${origin}/api/macro-hexes?v=${CLIENT_VERSION}`;
     try {
-      const mResp = await fetch(macroUrl).catch(err => {
+      const mResp = await fetch(macroUrl, { cache: 'no-store' }).catch(err => {
         console.warn('Worker macro hexes fetch failed:', err);
         return null;
       });
@@ -1624,6 +1626,10 @@
     displayPointDetails(cell, 0, false);
     if (!cell.detailsLoaded && cell.cellKey) {
       fetchPointDetailsFromEdge(cell.cellKey, cell.centerLat, cell.centerLng).then(hydrated => {
+        if (hydrated) {
+          rebuildSurchargePointsArray();
+          renderMarkers();
+        }
         if (
           hydrated &&
           currentlyInspected &&
@@ -2029,13 +2035,14 @@
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 15000);
 
-      const resp = await fetch(targetUrl, { signal: controller.signal });
+      const resp = await fetch(targetUrl, { signal: controller.signal, cache: 'no-store' });
       clearTimeout(timeoutId);
 
       if (resp.ok) {
         const result = await resp.json();
         if (result.source === 'verified_live' || result.source === 'postgis_cache') {
           const updated = {
+            h3Index: currentlyInspected?.h3Index || currentlyInspected?.cellKey || undefined,
             lat: result.lat,
             lng: result.lng,
             base_service_fee: result.base_service_fee,
