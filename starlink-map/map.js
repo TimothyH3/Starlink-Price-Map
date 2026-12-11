@@ -89,7 +89,7 @@
   const DEG2RAD = Math.PI / 180;
   const FOUR_PI = 4 * Math.PI;
   const LIVE_CHECK_MAINTENANCE = true;
-  const CLIENT_VERSION = '2.16.0';
+  const CLIENT_VERSION = '2.17.0';
   let lastTouchInteractionAt = 0;
   let isMobileDetailsExpanded = false;
 
@@ -1649,8 +1649,13 @@
 
   function openSidebar() {
     const sidebar = document.getElementById('telemetry-sidebar');
+    const sidebarToggle = document.getElementById('btn-toggle-sidebar');
     if (sidebar && sidebar.classList.contains('collapsed')) {
       sidebar.classList.remove('collapsed');
+      if (sidebarToggle) {
+        const label = sidebarToggle.querySelector('span');
+        if (label) label.textContent = 'HIDE';
+      }
       syncMobileWorkspaceSheetClass();
       if (map) {
         map.invalidateSize({ animate: false });
@@ -1663,9 +1668,14 @@
 
   function closeSidebar() {
     const sidebar = document.getElementById('telemetry-sidebar');
+    const sidebarToggle = document.getElementById('btn-toggle-sidebar');
     if (sidebar && !sidebar.classList.contains('collapsed')) {
       sidebar.classList.add('collapsed');
       isMobileDetailsExpanded = false;
+      if (sidebarToggle) {
+        const label = sidebarToggle.querySelector('span');
+        if (label) label.textContent = 'PANEL';
+      }
       syncMobileWorkspaceSheetClass();
       if (map) {
         setTimeout(() => map.invalidateSize(), 250);
@@ -2249,27 +2259,32 @@
       'jump-reset': { coords: [39.8283, -98.5795], zoom: 5, label: 'Reset US' }
     };
 
-    Object.keys(jumps).forEach(id => {
-      const btn = document.getElementById(id);
-      if (btn) {
-        btn.addEventListener('click', function () {
-          closeRegionsMenu();
-          const j = jumps[id];
-          trackMapEvent('region_jump', j.label);
-          const targetZoom = id === 'jump-reset' ? (isMobileViewport() ? 3 : 5) : j.zoom;
-          if (targetZoom >= LOWEST_HEX_ZOOM) {
-            ensureChunkForCoordinate(j.coords[0], j.coords[1]);
-          }
-          map.flyTo(j.coords, targetZoom, { duration: 1.2 });
-        });
-      }
+    document.querySelectorAll('[data-region]').forEach(btn => {
+      btn.addEventListener('click', function () {
+        const id = this.getAttribute('data-region');
+        const j = id ? jumps[id] : null;
+        if (!j) return;
+        closeRegionsMenu();
+        trackMapEvent('region_jump', j.label);
+        const targetZoom = id === 'jump-reset' ? (isMobileViewport() ? 3 : 5) : j.zoom;
+        if (targetZoom >= LOWEST_HEX_ZOOM) {
+          ensureChunkForCoordinate(j.coords[0], j.coords[1]);
+        }
+        map.flyTo(j.coords, targetZoom, { duration: 1.2 });
+      });
     });
 
-    // Initial Mobile Drawer State & Close Button
+    // Sidebar Toggle (Desktop) & Initial Mobile Drawer State
+    const sidebarToggle = document.getElementById('btn-toggle-sidebar');
     const sidebarCloseBtn = document.getElementById('btn-close-sidebar');
     const sidebar = document.getElementById('telemetry-sidebar');
-    if (sidebar && isMobileViewport()) {
+    let wasMobile = isMobileViewport();
+    if (sidebar && wasMobile) {
       sidebar.classList.add('collapsed');
+      if (sidebarToggle) {
+        const label = sidebarToggle.querySelector('span');
+        if (label) label.textContent = 'PANEL';
+      }
       syncMobileWorkspaceSheetClass();
       if (map) {
         map.invalidateSize({ animate: false });
@@ -2278,7 +2293,28 @@
     if (sidebarCloseBtn) {
       sidebarCloseBtn.addEventListener('click', closeSidebar);
     }
+    if (sidebarToggle && sidebar) {
+      sidebarToggle.addEventListener('click', function () {
+        sidebar.classList.toggle('collapsed');
+        const isCollapsed = sidebar.classList.contains('collapsed');
+        const label = this.querySelector('span');
+        if (label) label.textContent = isCollapsed ? 'PANEL' : 'HIDE';
+        syncMobileWorkspaceSheetClass();
+        setTimeout(() => map.invalidateSize(), 250);
+      });
+    }
     window.addEventListener('resize', () => {
+      const nowMobile = isMobileViewport();
+      if (wasMobile !== nowMobile) {
+        wasMobile = nowMobile;
+        if (!nowMobile && sidebar) {
+          sidebar.classList.remove('collapsed');
+          if (sidebarToggle) {
+            const label = sidebarToggle.querySelector('span');
+            if (label) label.textContent = 'HIDE';
+          }
+        }
+      }
       syncMobileWorkspaceSheetClass();
       if (map) map.invalidateSize({ animate: false });
     });

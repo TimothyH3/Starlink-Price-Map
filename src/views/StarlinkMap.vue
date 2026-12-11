@@ -102,6 +102,14 @@
             <li role="none"><button type="button" @click="selectResetUs" class="regions-menu-item reset-view" role="menuitem">Reset US</button></li>
           </ul>
         </div>
+
+        <button @click="toggleSidebar" class="hud-action-btn desktop-only-toggle font-mono" title="Toggle Telemetry Sidebar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+            <line x1="9" y1="3" x2="9" y2="21"></line>
+          </svg>
+          <span>{{ isSidebarCollapsed ? 'PANEL' : 'HIDE' }}</span>
+        </button>
       </div>
     </header>
 
@@ -136,6 +144,17 @@
             <span class="legend-label">Unavailable</span>
           </div>
         </div>
+      </div>
+
+      <!-- Macro Corridor Quick Jumps (Desktop) -->
+      <div class="corridor-quickjumps font-mono">
+        <span class="quickjump-label">REGIONS:</span>
+        <button @click="selectRegion([45.5, -120.5], 6)" class="quickjump-btn">Pacific NW</button>
+        <button @click="selectRegion([38.5, -109.5], 6)" class="quickjump-btn">Intermountain</button>
+        <button @click="selectRegion([36.5, -83.0], 6)" class="quickjump-btn">Appalachia</button>
+        <button @click="selectRegion([32.5, -85.5], 6)" class="quickjump-btn">Southeast</button>
+        <button @click="selectRegion([31.0, -99.0], 6)" class="quickjump-btn">Texas</button>
+        <button @click="selectResetUs" class="quickjump-btn reset-btn">Reset US</button>
       </div>
 
       <!-- Telemetry Drawer / Sidebar -->
@@ -399,7 +418,7 @@ const MODE_FADE_MS = 220;
 const DEG2RAD = Math.PI / 180;
 const FOUR_PI = 4 * Math.PI;
 const LIVE_CHECK_MAINTENANCE = true;
-const CLIENT_VERSION = '2.16.0';
+const CLIENT_VERSION = '2.17.0';
 const STATUS_FROM_CODE = ['discounted', 'standard', 'congested', 'high_demand', 'sold_out'] as const;
 let lastTouchInteractionAt = 0;
 
@@ -2288,6 +2307,13 @@ function toggleMobileDetails() {
   }
 }
 
+function toggleSidebar() {
+  isSidebarCollapsed.value = !isSidebarCollapsed.value;
+  setTimeout(() => {
+    if (mapInstance) mapInstance.invalidateSize();
+  }, 250);
+}
+
 function closeSidebar() {
   isSidebarCollapsed.value = true;
   isMobileDetailsExpanded.value = false;
@@ -2309,7 +2335,12 @@ function handleGlobalKeydown(e: KeyboardEvent) {
 }
 
 function handleViewportResize() {
-  viewportIsMobile.value = isMobileViewport();
+  const wasMob = viewportIsMobile.value;
+  const nowMob = isMobileViewport();
+  viewportIsMobile.value = nowMob;
+  if (wasMob !== nowMob && !nowMob) {
+    isSidebarCollapsed.value = false;
+  }
   if (mapInstance) mapInstance.invalidateSize({ animate: false });
 }
 
@@ -2678,9 +2709,10 @@ onBeforeUnmount(() => {
 .swatch-red { background-color: #ef4444; box-shadow: 0 0 6px rgba(239, 68, 68, 0.7); }
 .swatch-purple { background-color: #c084fc; box-shadow: 0 0 6px rgba(192, 132, 252, 0.7); }
 
-/* Header Regions Dropdown */
+/* Header Regions Dropdown (Mobile Only) */
 .regions-dropdown-container {
   position: relative;
+  display: none;
 }
 .regions-trigger-btn {
   gap: 6px;
@@ -2738,6 +2770,48 @@ onBeforeUnmount(() => {
   margin: 3px 6px;
 }
 
+/* Quick Jumps (Desktop) */
+.corridor-quickjumps {
+  position: absolute;
+  bottom: 24px;
+  left: 20px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(10, 10, 10, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  padding: 8px 14px;
+  z-index: 50;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+}
+.quickjump-label {
+  font-size: 0.72rem;
+  color: #737373;
+}
+.quickjump-btn {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #d4d4d4;
+  padding: 4px 10px;
+  border-radius: 5px;
+  font-size: 0.74rem;
+  cursor: pointer;
+  transition: all 150ms ease;
+}
+.quickjump-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.35);
+}
+.quickjump-btn.reset-btn {
+  color: #a3a3a3;
+  border-left: 1px solid rgba(255, 255, 255, 0.15);
+  margin-left: 4px;
+}
+
 /* Telemetry Sidebar */
 .telemetry-sidebar {
   width: 380px;
@@ -2749,6 +2823,9 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   z-index: 60;
   box-shadow: -16px 0 40px rgba(0, 0, 0, 0.5);
+}
+.telemetry-sidebar.collapsed {
+  display: none;
 }
 
 .starlink-map-container button,
@@ -3268,12 +3345,14 @@ onBeforeUnmount(() => {
 .starlink-map-container[data-theme="light"] .item-name {
   color: #000000;
 }
-.starlink-map-container[data-theme="light"] .hud-action-btn {
+.starlink-map-container[data-theme="light"] .hud-action-btn,
+.starlink-map-container[data-theme="light"] .quickjump-btn {
   background: rgba(0, 0, 0, 0.05);
   border-color: rgba(0, 0, 0, 0.13);
   color: #333333;
 }
-.starlink-map-container[data-theme="light"] .hud-action-btn:hover {
+.starlink-map-container[data-theme="light"] .hud-action-btn:hover,
+.starlink-map-container[data-theme="light"] .quickjump-btn:hover {
   background: rgba(0, 0, 0, 0.1);
   color: #000000;
   border-color: rgba(0, 0, 0, 0.35);
@@ -3306,7 +3385,8 @@ onBeforeUnmount(() => {
 .starlink-map-container[data-theme="light"] .map-canvas {
   background: #ffffff;
 }
-.starlink-map-container[data-theme="light"] .floating-legend {
+.starlink-map-container[data-theme="light"] .floating-legend,
+.starlink-map-container[data-theme="light"] .corridor-quickjumps {
   background: rgba(255, 255, 255, 0.96);
   border-color: rgba(0, 0, 0, 0.13);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.12);
@@ -3452,12 +3532,6 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (min-width: 769px) {
-  .telemetry-sidebar.collapsed {
-    display: flex;
-  }
-}
-
 @media (max-width: 900px) {
   .map-hud-header {
     padding: 0 14px;
@@ -3465,6 +3539,21 @@ onBeforeUnmount(() => {
   }
   .hud-search-bar {
     max-width: 280px;
+  }
+  .corridor-quickjumps {
+    left: 12px;
+    right: 12px;
+    bottom: 16px;
+    max-width: calc(100% - 76px);
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .corridor-quickjumps::-webkit-scrollbar {
+    display: none;
+  }
+  .quickjump-btn {
+    flex-shrink: 0;
   }
   .telemetry-sidebar {
     position: absolute;
@@ -3500,6 +3589,13 @@ onBeforeUnmount(() => {
   .hud-controls {
     gap: 8px;
     flex-shrink: 0;
+  }
+  .regions-dropdown-container {
+    display: block;
+  }
+  .desktop-only-toggle,
+  .corridor-quickjumps {
+    display: none;
   }
   .hud-action-btn {
     padding: 6px 10px;
