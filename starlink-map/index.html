@@ -3,7 +3,7 @@
 
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
@@ -30,7 +30,7 @@
     integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
 
   <!-- Native Stylesheet -->
-  <link rel="stylesheet" href="map.css?v=2.11.0">
+  <link rel="stylesheet" href="map.css?v=2.12.0">
 
   <!-- Zero-flash Theme Loader (synced with portfolio-theme-mode) -->
   <script>
@@ -72,7 +72,7 @@
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
           <input type="text" id="search-input" class="search-input font-sans"
-            placeholder="Search US address or city (e.g. Denver CO, Asheville NC, Dallas TX)..." autocomplete="off" />
+            placeholder="Search US city, zip, or address..." autocomplete="off" />
           <button id="btn-clear-search" class="search-clear-btn" aria-label="Clear Search">✕</button>
         </div>
         <ul id="search-dropdown" class="search-dropdown"></ul>
@@ -160,9 +160,13 @@
 
       <!-- Telemetry Sidebar -->
       <aside id="telemetry-sidebar" class="telemetry-sidebar font-sans">
+        <div class="sidebar-sheet-handle" aria-hidden="true"><span></span></div>
         <!-- Inspector Section -->
         <section class="sidebar-panel">
-          <h2 class="panel-title font-mono">SELECTION INSPECTOR</h2>
+          <div class="panel-header-row">
+            <h2 class="panel-title font-mono">SELECTION INSPECTOR</h2>
+            <button id="btn-close-sidebar" class="mobile-sheet-close" aria-label="Close inspector">✕</button>
+          </div>
           <div id="inspector-content">
             <div class="empty-state">
               <div class="empty-state-icon">🛰️</div>
@@ -184,7 +188,7 @@
   <script src="h3-js.umd.js"></script>
 
   <!-- Application Engine -->
-  <script src="map.js?v=2.11.0"></script>
+  <script src="map.js?v=2.12.0"></script>
 </body>
 
 </html>

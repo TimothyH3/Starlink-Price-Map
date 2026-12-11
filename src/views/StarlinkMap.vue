@@ -21,11 +21,12 @@
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
           <input
+            ref="searchInputRef"
             type="text"
             v-model="searchQuery"
             @input="onSearchInput"
             @keydown.enter="executeSearch"
-            placeholder="Search US address, city, or zip (e.g. Denver, CO)..."
+            placeholder="Search US city, zip, or address..."
             class="search-input font-sans"
           />
           <button v-if="searchQuery" @click="clearSearch" class="search-clear-btn" aria-label="Clear search">✕</button>
@@ -132,8 +133,12 @@
 
       <!-- Telemetry Drawer / Sidebar -->
       <aside v-show="!isSidebarCollapsed" class="telemetry-sidebar font-sans">
+        <div class="sidebar-sheet-handle" aria-hidden="true"><span></span></div>
         <div class="sidebar-section">
-          <h2 class="sidebar-heading font-mono">SELECTION INSPECTOR</h2>
+          <div class="sidebar-heading-row">
+            <h2 class="sidebar-heading font-mono">SELECTION INSPECTOR</h2>
+            <button @click="closeSidebar" class="mobile-sheet-close" aria-label="Close inspector">✕</button>
+          </div>
 
           <!-- Live Query Diagnostic Error Card -->
           <div v-if="liveQueryError" class="inspector-card card-error">
@@ -337,8 +342,17 @@ const MODE_FADE_MS = 220;
 const DEG2RAD = Math.PI / 180;
 const FOUR_PI = 4 * Math.PI;
 const LIVE_CHECK_MAINTENANCE = true;
-const CLIENT_VERSION = '2.11.0';
+const CLIENT_VERSION = '2.12.0';
 const STATUS_FROM_CODE = ['discounted', 'standard', 'congested', 'high_demand', 'sold_out'] as const;
+let lastTouchInteractionAt = 0;
+
+function isMobileViewport(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth <= 768;
+}
+
+function isCoarsePointer(): boolean {
+  return typeof window !== 'undefined' && !!(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
+}
 
 function getWorkerOrigin(): string {
   try {
@@ -391,7 +405,8 @@ function getInitialTheme(): 'light' | 'dark' {
 // Reactive State
 const mapCanvas = ref<HTMLElement | null>(null);
 const themeMode = ref<'light' | 'dark'>(getInitialTheme());
-const isSidebarCollapsed = ref(false);
+const isSidebarCollapsed = ref(isMobileViewport());
+const searchInputRef = ref<HTMLInputElement | null>(null);
 const searchQuery = ref('');
 const searchResults = ref<any[]>([]);
 const supabaseOnline = ref(false);
@@ -1129,7 +1144,7 @@ async function initMap() {
 
   mapInstance = L.map(mapCanvas.value, {
     center: [39.8283, -98.5795],
-    zoom: 5,
+    zoom: isMobileViewport() ? 3 : 5,
     minZoom: 3,
     maxZoom: 14,
     zoomControl: false
@@ -1180,7 +1195,25 @@ async function initMap() {
     }
   });
 
+  const mapContainer = mapInstance.getContainer();
+  if (mapContainer) {
+    mapContainer.addEventListener('touchstart', () => {
+      lastTouchInteractionAt = Date.now();
+      clearHoverHalo();
+    }, { passive: true });
+    mapContainer.addEventListener('pointerdown', (ev: any) => {
+      if (ev.pointerType === 'touch') {
+        lastTouchInteractionAt = Date.now();
+        clearHoverHalo();
+      }
+    }, { passive: true });
+  }
+
   mapInstance.on('mousemove', (e: any) => {
+    const src = e.originalEvent;
+    if (isCoarsePointer() || (Date.now() - lastTouchInteractionAt) < 700 || (src && src.pointerType === 'touch')) {
+      return;
+    }
     const ll = e.latlng;
     if (hoverRafId) return;
     hoverRafId = requestAnimationFrame(() => {
@@ -1192,6 +1225,13 @@ async function initMap() {
   mapInstance.on('mouseout', clearHoverHalo);
 
   mapInstance.on('click', (e: any) => {
+    searchResults.value = [];
+    if (searchInputRef.value && document.activeElement === searchInputRef.value) {
+      searchInputRef.value.blur();
+    }
+    if (isCoarsePointer() || (Date.now() - lastTouchInteractionAt) < 1000) {
+      clearHoverHalo();
+    }
     handleMapClick(e.latlng.lat, e.latlng.lng);
   });
 
@@ -2061,6 +2101,9 @@ function executeSearch() {
 function selectSearchResult(item: any) {
   searchQuery.value = item.display_name.split(',')[0];
   searchResults.value = [];
+  if (searchInputRef.value && document.activeElement === searchInputRef.value) {
+    searchInputRef.value.blur();
+  }
   mapInstance.flyTo([item.lat, item.lon], 9, { duration: 1.4 });
   handleMapClick(item.lat, item.lon, { skipAutoZoom: true });
 }
@@ -2081,12 +2124,19 @@ function flyToRegion(center: [number, number], zoom: number) {
 
 function resetMapBounds() {
   if (mapInstance) {
-    mapInstance.flyTo([39.8283, -98.5795], 5, { duration: 1.2 });
+    mapInstance.flyTo([39.8283, -98.5795], isMobileViewport() ? 3 : 5, { duration: 1.2 });
   }
 }
 
 function toggleSidebar() {
   isSidebarCollapsed.value = !isSidebarCollapsed.value;
+  setTimeout(() => {
+    if (mapInstance) mapInstance.invalidateSize();
+  }, 250);
+}
+
+function closeSidebar() {
+  isSidebarCollapsed.value = true;
   setTimeout(() => {
     if (mapInstance) mapInstance.invalidateSize();
   }, 250);
@@ -2161,6 +2211,7 @@ onBeforeUnmount(() => {
   position: relative;
   width: 100%;
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   background-color: #000000;
@@ -2507,9 +2558,23 @@ onBeforeUnmount(() => {
   box-shadow: -16px 0 40px rgba(0, 0, 0, 0.5);
 }
 
+.starlink-map-container button,
+.starlink-map-container input,
+.starlink-map-container a {
+  touch-action: manipulation;
+}
+
 .sidebar-section {
   padding: 20px 22px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.sidebar-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
 }
 
 .sidebar-heading {
@@ -2517,6 +2582,15 @@ onBeforeUnmount(() => {
   color: #737373;
   letter-spacing: 0.08em;
   margin-bottom: 14px;
+}
+
+.sidebar-heading-row .sidebar-heading {
+  margin-bottom: 0;
+}
+
+.sidebar-sheet-handle,
+.mobile-sheet-close {
+  display: none;
 }
 
 /* Inspector Card */
@@ -2656,12 +2730,17 @@ onBeforeUnmount(() => {
 .detail-row {
   display: flex;
   justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
 }
 .detail-label {
   color: #64748b;
+  flex-shrink: 0;
 }
 .detail-value {
   color: #e2e8f0;
+  text-align: right;
+  word-break: break-word;
 }
 
 .card-actions {
@@ -3007,6 +3086,11 @@ onBeforeUnmount(() => {
   border-left-color: rgba(0, 0, 0, 0.13);
   box-shadow: -16px 0 40px rgba(0, 0, 0, 0.1);
 }
+.starlink-map-container[data-theme="light"] .mobile-sheet-close {
+  background: rgba(0, 0, 0, 0.05);
+  border-color: rgba(0, 0, 0, 0.14);
+  color: #444444;
+}
 .starlink-map-container[data-theme="light"] .inspector-card {
   background: rgba(255, 255, 255, 0.94);
   border-color: rgba(0, 0, 0, 0.13);
@@ -3123,22 +3207,237 @@ onBeforeUnmount(() => {
 }
 
 /* Responsiveness */
+@media (hover: none) and (pointer: coarse) {
+  :deep(.starlink-cell-hex:hover) {
+    stroke: none !important;
+    stroke-width: 0 !important;
+    fill-opacity: initial !important;
+  }
+}
+
 @media (max-width: 900px) {
   .map-hud-header {
     padding: 0 14px;
+    gap: 12px;
   }
   .hud-search-bar {
-    max-width: 220px;
+    max-width: 280px;
   }
   .corridor-quickjumps {
+    left: 12px;
+    right: 12px;
+    bottom: 16px;
+    max-width: calc(100% - 76px);
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .corridor-quickjumps::-webkit-scrollbar {
     display: none;
+  }
+  .quickjump-btn {
+    flex-shrink: 0;
   }
   .telemetry-sidebar {
     position: absolute;
     right: 0;
     top: 0;
     bottom: 0;
-    width: 320px;
+    width: 340px;
+    max-width: 100%;
+    height: 100%;
+  }
+}
+
+@media (max-width: 768px) {
+  .map-hud-header {
+    height: auto;
+    flex-wrap: wrap;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
+    gap: 8px 10px;
+  }
+  .hud-brand {
+    flex: 1;
+    min-width: 0;
+  }
+  .hud-title {
+    font-size: 0.88rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .hud-badge {
+    display: none;
+  }
+  .hud-controls {
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .hud-action-btn {
+    padding: 6px 10px;
+    min-height: 36px;
+    font-size: 0.72rem;
+  }
+  .hud-search-bar {
+    order: 3;
+    flex: 1 0 100%;
+    max-width: none;
+    width: 100%;
+  }
+  .search-input {
+    font-size: 16px;
+    line-height: 1.3;
+    padding: 8px 38px 8px 34px;
+    border-radius: 8px;
+    min-height: 40px;
+  }
+  .search-icon {
+    left: 11px;
+  }
+  .search-clear-btn {
+    right: 6px;
+    min-width: 30px;
+    min-height: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .search-dropdown {
+    max-height: 44dvh;
+  }
+  .search-dropdown-item {
+    padding: 10px 12px;
+  }
+  .floating-legend {
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    min-width: 0;
+    width: auto;
+    padding: 7px 10px;
+    border-radius: 8px;
+  }
+  .legend-header {
+    display: none;
+  }
+  .legend-items {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px 10px;
+  }
+  .legend-item {
+    gap: 5px;
+    font-size: 0.68rem;
+    white-space: nowrap;
+  }
+  .legend-swatch {
+    width: 9px;
+    height: 9px;
+    flex-shrink: 0;
+  }
+  .corridor-quickjumps {
+    left: 10px;
+    right: 10px;
+    max-width: none;
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    padding: 6px 8px;
+    gap: 6px;
+    border-radius: 8px;
+  }
+  .quickjump-label {
+    display: none;
+  }
+  .quickjump-btn {
+    padding: 6px 10px;
+    min-height: 32px;
+    font-size: 0.72rem;
+    flex-shrink: 0;
+  }
+  .quickjump-btn.reset-btn {
+    border-left: none;
+    margin-left: 0;
+  }
+  :deep(.leaflet-bottom.leaflet-right) {
+    bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+    right: 4px;
+  }
+  :deep(.leaflet-control-zoom a) {
+    width: 36px !important;
+    height: 36px !important;
+    line-height: 36px !important;
+    font-size: 18px !important;
+  }
+  :deep(.leaflet-control-attribution) {
+    font-size: 9px !important;
+    max-width: calc(100vw - 70px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .telemetry-sidebar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    top: auto;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    max-height: min(64dvh, 520px);
+    border-left: none;
+    border-top: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -16px 40px rgba(0, 0, 0, 0.55);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    z-index: 250;
+  }
+  .starlink-map-container[data-theme="light"] .telemetry-sidebar {
+    border-top-color: rgba(0, 0, 0, 0.14);
+    box-shadow: 0 -14px 36px rgba(15, 23, 42, 0.14);
+  }
+  .sidebar-sheet-handle {
+    display: flex;
+    justify-content: center;
+    padding: 10px 0 2px;
+    flex-shrink: 0;
+  }
+  .sidebar-sheet-handle span {
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.55);
+  }
+  .mobile-sheet-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.06);
+    color: #cbd5e1;
+    font-size: 0.9rem;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .sidebar-section {
+    padding: 8px 16px 18px;
+  }
+  .card-status-banner {
+    padding: 8px 12px;
+  }
+  .card-details {
+    padding: 10px 12px;
+    gap: 7px;
+  }
+  .card-actions {
+    padding: 10px 12px 12px;
+  }
+  .live-check-btn {
+    min-height: 42px;
   }
 }
 </style>

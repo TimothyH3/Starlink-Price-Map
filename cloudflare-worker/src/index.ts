@@ -27,7 +27,7 @@ import {
   computeH3Hierarchy
 } from './edgeCache';
 
-export const CLIENT_VERSION = '2.11.0';
+export const CLIENT_VERSION = '2.12.0';
 export const LIVE_CHECK_MAINTENANCE = true;
 
 export interface Env {

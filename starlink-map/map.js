@@ -55,7 +55,27 @@
   const DEG2RAD = Math.PI / 180;
   const FOUR_PI = 4 * Math.PI;
   const LIVE_CHECK_MAINTENANCE = true;
-  const CLIENT_VERSION = '2.11.0';
+  const CLIENT_VERSION = '2.12.0';
+  let lastTouchInteractionAt = 0;
+
+  function isMobileViewport() {
+    return window.innerWidth <= 768;
+  }
+
+  function isCoarsePointer() {
+    return !!(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
+  }
+
+  function dismissSearchUI(blurInput) {
+    const dropdown = document.getElementById('search-dropdown');
+    if (dropdown) dropdown.className = 'search-dropdown';
+    if (blurInput) {
+      const searchBox = document.getElementById('search-input');
+      if (searchBox && document.activeElement === searchBox) {
+        searchBox.blur();
+      }
+    }
+  }
 
   function getWorkerOrigin() {
     try {
@@ -909,7 +929,7 @@
   function initMap() {
     map = L.map('map-view', {
       center: [39.8283, -98.5795],
-      zoom: 5,
+      zoom: isMobileViewport() ? 3 : 5,
       minZoom: 3,
       maxZoom: 14,
       zoomControl: false
@@ -962,7 +982,25 @@
       }
     });
 
+    const mapContainer = map.getContainer();
+    if (mapContainer) {
+      mapContainer.addEventListener('touchstart', () => {
+        lastTouchInteractionAt = Date.now();
+        clearHoverHalo();
+      }, { passive: true });
+      mapContainer.addEventListener('pointerdown', (ev) => {
+        if (ev.pointerType === 'touch') {
+          lastTouchInteractionAt = Date.now();
+          clearHoverHalo();
+        }
+      }, { passive: true });
+    }
+
     map.on('mousemove', function (e) {
+      const src = e.originalEvent;
+      if (isCoarsePointer() || (Date.now() - lastTouchInteractionAt) < 700 || (src && src.pointerType === 'touch')) {
+        return;
+      }
       const ll = e.latlng;
       if (hoverRafId) return;
       hoverRafId = requestAnimationFrame(() => {
@@ -976,6 +1014,10 @@
     });
 
     map.on('click', function (e) {
+      dismissSearchUI(true);
+      if (isCoarsePointer() || (Date.now() - lastTouchInteractionAt) < 1000) {
+        clearHoverHalo();
+      }
       handleCoordinateSelection(e.latlng.lat, e.latlng.lng);
     });
 
@@ -1536,6 +1578,21 @@
     }
   }
 
+  function closeSidebar() {
+    const sidebar = document.getElementById('telemetry-sidebar');
+    const sidebarToggle = document.getElementById('btn-toggle-sidebar');
+    if (sidebar && !sidebar.classList.contains('collapsed')) {
+      sidebar.classList.add('collapsed');
+      if (sidebarToggle) {
+        const label = sidebarToggle.querySelector('span');
+        if (label) label.textContent = 'DETAILS';
+      }
+      if (map) {
+        setTimeout(() => map.invalidateSize(), 250);
+      }
+    }
+  }
+
   // Render Selection Details in Sidebar
   function displayPointDetails(pt, distKm) {
     openSidebar();
@@ -1944,7 +2001,10 @@
         const title = this.querySelector('.item-title').textContent.split(',')[0];
 
         const searchBox = document.getElementById('search-input');
-        if (searchBox) searchBox.value = title;
+        if (searchBox) {
+          searchBox.value = title;
+          searchBox.blur();
+        }
         dropdown.className = 'search-dropdown';
 
         map.flyTo([lat, lon], 9, { duration: 1.4 });
@@ -2001,17 +2061,32 @@
       if (btn) {
         btn.addEventListener('click', function () {
           const j = jumps[id];
-          if (j.zoom >= LOWEST_HEX_ZOOM) {
+          const targetZoom = id === 'jump-reset' ? (isMobileViewport() ? 3 : 5) : j.zoom;
+          if (targetZoom >= LOWEST_HEX_ZOOM) {
             ensureChunkForCoordinate(j.coords[0], j.coords[1]);
           }
-          map.flyTo(j.coords, j.zoom, { duration: 1.2 });
+          map.flyTo(j.coords, targetZoom, { duration: 1.2 });
         });
       }
     });
 
-    // Sidebar Toggle
+    // Sidebar Toggle & Initial Mobile Drawer State
     const sidebarToggle = document.getElementById('btn-toggle-sidebar');
+    const sidebarCloseBtn = document.getElementById('btn-close-sidebar');
     const sidebar = document.getElementById('telemetry-sidebar');
+    if (sidebar && isMobileViewport()) {
+      sidebar.classList.add('collapsed');
+      if (sidebarToggle) {
+        const label = sidebarToggle.querySelector('span');
+        if (label) label.textContent = 'DETAILS';
+      }
+      if (map) {
+        map.invalidateSize({ animate: false });
+      }
+    }
+    if (sidebarCloseBtn) {
+      sidebarCloseBtn.addEventListener('click', closeSidebar);
+    }
     if (sidebarToggle && sidebar) {
       sidebarToggle.addEventListener('click', function () {
         sidebar.classList.toggle('collapsed');
