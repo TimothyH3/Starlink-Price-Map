@@ -320,6 +320,34 @@ const workerApiUrl = ref(
 const THEME_STORAGE_KEY = 'portfolio-theme-mode';
 const LOWEST_HEX_ZOOM = 6;
 const LIVE_CHECK_MAINTENANCE = true;
+const CLIENT_VERSION = '2.8.0';
+
+function getWorkerOrigin(): string {
+  try {
+    return new URL(workerApiUrl.value).origin;
+  } catch {
+    return 'https://starlink-surcharge-worker.starlink-surcharge-map.workers.dev';
+  }
+}
+
+async function checkForAppUpdate() {
+  try {
+    const resp = await fetch(`${getWorkerOrigin()}/api/client-version?ts=${Date.now()}`, {
+      cache: 'no-store'
+    });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (data && data.version && data.version !== CLIENT_VERSION) {
+      try {
+        if (sessionStorage.getItem('starlink_reloaded_v') === data.version) return;
+        sessionStorage.setItem('starlink_reloaded_v', data.version);
+      } catch {}
+      const url = new URL(window.location.href);
+      url.searchParams.set('_v', data.version);
+      window.location.replace(url.toString());
+    }
+  } catch {}
+}
 const ESRI_TILES = {
   dark: {
     base: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
@@ -1489,11 +1517,29 @@ function toggleSidebar() {
   }, 250);
 }
 
+let updatePollTimer: any = null;
+function handleVisibilityUpdate() {
+  if (!document.hidden) checkForAppUpdate();
+}
+function handlePageShowUpdate(e: PageTransitionEvent) {
+  if (e.persisted) checkForAppUpdate();
+}
+
 onMounted(() => {
   initMap();
+  checkForAppUpdate();
+  updatePollTimer = setInterval(checkForAppUpdate, 60000);
+  document.addEventListener('visibilitychange', handleVisibilityUpdate);
+  window.addEventListener('pageshow', handlePageShowUpdate);
 });
 
 onBeforeUnmount(() => {
+  if (updatePollTimer) {
+    clearInterval(updatePollTimer);
+    updatePollTimer = null;
+  }
+  document.removeEventListener('visibilitychange', handleVisibilityUpdate);
+  window.removeEventListener('pageshow', handlePageShowUpdate);
   if (mapInstance) {
     mapInstance.remove();
     mapInstance = null;

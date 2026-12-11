@@ -35,6 +35,34 @@
   const THEME_STORAGE_KEY = 'portfolio-theme-mode';
   const LOWEST_HEX_ZOOM = 6; // Zoom threshold where Res 5 individual cells layer renders
   const LIVE_CHECK_MAINTENANCE = true;
+  const CLIENT_VERSION = '2.8.0';
+
+  function getWorkerOrigin() {
+    try {
+      return new URL(CONFIG.WORKER_API_URL).origin;
+    } catch (e) {
+      return 'https://starlink-surcharge-worker.starlink-surcharge-map.workers.dev';
+    }
+  }
+
+  async function checkForAppUpdate() {
+    try {
+      const resp = await fetch(`${getWorkerOrigin()}/api/client-version?ts=${Date.now()}`, {
+        cache: 'no-store'
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (data && data.version && data.version !== CLIENT_VERSION) {
+        try {
+          if (sessionStorage.getItem('starlink_reloaded_v') === data.version) return;
+          sessionStorage.setItem('starlink_reloaded_v', data.version);
+        } catch (e) {}
+        const url = new URL(window.location.href);
+        url.searchParams.set('_v', data.version);
+        window.location.replace(url.toString());
+      }
+    } catch (e) {}
+  }
   const ESRI_TILES = {
     dark: {
       base: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
@@ -1415,6 +1443,16 @@
         setTimeout(() => map.invalidateSize(), 250);
       });
     }
+
+    // Force automatic cache-busted reload whenever a newer version deploys
+    checkForAppUpdate();
+    setInterval(checkForAppUpdate, 60000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) checkForAppUpdate();
+    });
+    window.addEventListener('pageshow', function (e) {
+      if (e.persisted) checkForAppUpdate();
+    });
   }
 
   // Boot on DOM ready

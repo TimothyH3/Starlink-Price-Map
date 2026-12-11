@@ -15,6 +15,9 @@
 import * as h3 from 'h3-js';
 import { selectNextCronTargets, ExistingSamplePoint } from './sampler';
 
+export const CLIENT_VERSION = '2.8.0';
+export const LIVE_CHECK_MAINTENANCE = true;
+
 export interface Env {
   SUPABASE_URL: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
@@ -276,10 +279,31 @@ export default {
         JSON.stringify({
           status: 'ok',
           service: 'starlink-service-cost-spatial-proxy',
+          client_version: CLIENT_VERSION,
+          maintenance: LIVE_CHECK_MAINTENANCE,
           cron: 'active (every 10 min)',
           time: new Date().toISOString()
         }),
-        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    // Authoritative frontend version & maintenance signal (never cached)
+    if (pathname === '/client-version' || pathname === '/api/client-version') {
+      return new Response(
+        JSON.stringify({
+          version: CLIENT_VERSION,
+          maintenance: LIVE_CHECK_MAINTENANCE,
+          timestamp: new Date().toISOString()
+        }),
+        {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store, no-cache, must-revalidate'
+          }
+        }
       );
     }
 
@@ -326,6 +350,24 @@ export default {
       return new Response(
         JSON.stringify({ error: 'Endpoint not found. Use /api/check-fee?lat={lat}&lng={lng} or /api/points' }),
         { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (LIVE_CHECK_MAINTENANCE) {
+      return new Response(
+        JSON.stringify({
+          error: 'Site maintenance in progress. Please reload the page.',
+          maintenance: true,
+          version: CLIENT_VERSION
+        }),
+        {
+          status: 503,
+          headers: {
+            ...corsHeaders,
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store'
+          }
+        }
       );
     }
 
