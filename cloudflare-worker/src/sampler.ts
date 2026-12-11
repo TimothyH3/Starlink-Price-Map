@@ -30,18 +30,22 @@ const CELL_COVERED_RADIUS_SQ_KM = CELL_COVERED_RADIUS_KM * CELL_COVERED_RADIUS_K
 const STALE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 const CANDIDATE_BATCH_LIMIT = 6;
 
-// Uniform bucket grid strictly larger than CELL_COVERED_RADIUS_KM:
-// lat: [18, 56) at 0.10 deg (~11.1 km); lng: [-130, -60) at 1/6.5 deg (~11.2 km at 49.4N)
+// Uniform bucket grid strictly larger than CELL_COVERED_RADIUS_KM across CONUS + Alaska:
+// lat: [18, 75) at 0.10 deg (~11.1 km); lng: [-188, -60) at 1/3 deg (~11.47 km at 72N)
 const LAT_MIN = 18;
-const LAT_MAX = 56;
-const LNG_MIN = -130;
+const LAT_MAX = 75;
+const LNG_MIN = -188;
 const LNG_MAX = -60;
 const LAT_BUCKET_SCALE = 10;
-const LNG_BUCKET_SCALE = 6.5;
+const LNG_BUCKET_SCALE = 3.0;
 const GRID_MIN_BLAT = Math.floor(LAT_MIN * LAT_BUCKET_SCALE);
 const GRID_ROWS = Math.ceil((LAT_MAX - LAT_MIN) * LAT_BUCKET_SCALE) + 2;
 const GRID_MIN_BLNG = Math.floor(LNG_MIN * LNG_BUCKET_SCALE);
 const GRID_COLS = Math.ceil((LNG_MAX - LNG_MIN) * LNG_BUCKET_SCALE) + 2;
+
+function normalizeIndexLng(lng: number): number {
+  return lng > 0 ? lng - 360 : lng;
+}
 
 interface SpatialIndex {
   lats: Float64Array;
@@ -63,8 +67,9 @@ function buildSpatialIndex(rows: ExistingSamplePoint[]): SpatialIndex {
 
   for (let i = 0; i < n; i++) {
     const lat = Number(rows[i].lat);
-    const lng = Number(rows[i].lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    const rawLng = Number(rows[i].lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(rawLng)) continue;
+    const lng = normalizeIndexLng(rawLng);
     if (lat < LAT_MIN || lat >= LAT_MAX || lng < LNG_MIN || lng >= LNG_MAX) continue;
 
     const idx = count++;
@@ -81,10 +86,11 @@ function buildSpatialIndex(rows: ExistingSamplePoint[]): SpatialIndex {
   return { lats, lngs, gridHead, next, count };
 }
 
-function hasNearbyPoint(lat: number, lng: number, index: SpatialIndex): boolean {
+function hasNearbyPoint(lat: number, rawLng: number, index: SpatialIndex): boolean {
   if (index.count === 0) return false;
 
-  const cosLat = Math.cos(lat * (Math.PI / 180));
+  const lng = normalizeIndexLng(rawLng);
+  const cosLat = Math.max(1e-6, Math.cos(lat * (Math.PI / 180)));
   const lngKmPerDeg = 111.32 * cosLat;
   const rBase = Math.floor(lat * LAT_BUCKET_SCALE) - GRID_MIN_BLAT;
   const cBase = Math.floor(lng * LNG_BUCKET_SCALE) - GRID_MIN_BLNG;

@@ -27,7 +27,7 @@ import {
   computeH3Hierarchy
 } from './edgeCache';
 
-export const CLIENT_VERSION = '2.10.0';
+export const CLIENT_VERSION = '2.11.0';
 export const LIVE_CHECK_MAINTENANCE = true;
 
 export interface Env {
@@ -83,7 +83,7 @@ function formatPrice(val: number): string {
 // CONUS & WATER BODY BOUNDARY VERIFICATION
 // ---------------------------------------------------------------------------
 const CONUS_STATES = new Set([
-  'AL', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'FL', 'GA', 'ID', 'IL', 'IN', 'IA',
+  'AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'FL', 'GA', 'ID', 'IL', 'IN', 'IA',
   'KS', 'KY', 'LA', 'ME', 'MD', 'MA', 'MI', 'MN', 'MS', 'MO', 'MT', 'NE', 'NV',
   'NH', 'NJ', 'NM', 'NY', 'NC', 'ND', 'OH', 'OK', 'OR', 'PA', 'RI', 'SC', 'SD',
   'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY', 'DC'
@@ -142,8 +142,9 @@ function pointInPolygon(lat: number, lng: number, vs: [number, number][]): boole
 }
 
 export function isWaterCoordinate(lat: number, lng: number): boolean {
-  // Reject non-CONUS bounding box
-  if (lat < 24.4 || lat > 49.4 || lng < -125.0 || lng > -66.9) {
+  const inConusBox = lat >= 24.4 && lat <= 49.4 && lng >= -125.0 && lng <= -66.9;
+  const inAlaskaBox = lat >= 51.0 && lat <= 71.6 && ((lng >= -179.9 && lng <= -129.9) || (lng >= 172.0 && lng <= 180.0));
+  if (!inConusBox && !inAlaskaBox) {
     return true;
   }
   // Check Great Lakes and Gulf polygons

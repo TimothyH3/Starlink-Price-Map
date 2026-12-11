@@ -55,7 +55,7 @@
   const DEG2RAD = Math.PI / 180;
   const FOUR_PI = 4 * Math.PI;
   const LIVE_CHECK_MAINTENANCE = true;
-  const CLIENT_VERSION = '2.10.0';
+  const CLIENT_VERSION = '2.11.0';
 
   function getWorkerOrigin() {
     try {
@@ -283,6 +283,19 @@
     [42.0, -124.5], [46.2, -124.1], [48.5, -124.8]
   ];
 
+  const ALASKA_BOUNDARY_POLYGON = [
+    [71.45, -156.6], [70.25, -148.0], [69.7, -141.0], [64.7, -141.0], [60.3, -141.0],
+    [59.8, -135.4], [58.3, -133.5], [56.5, -131.5], [54.7, -129.9], [54.6, -133.5],
+    [56.8, -135.8], [59.2, -139.0], [60.2, -146.5], [59.3, -151.9], [57.0, -153.5],
+    [55.2, -162.5], [53.8, -166.5], [52.1, -174.5], [51.2, -179.9], [53.2, -179.9],
+    [55.5, -163.0], [58.8, -161.8], [61.5, -166.2], [63.8, -165.0], [65.6, -168.1],
+    [66.8, -162.5], [68.4, -166.8], [70.6, -160.0], [71.45, -156.6]
+  ];
+
+  function isInWestAleutians(lat, lng) {
+    return lat >= 51.8 && lat <= 53.6 && ((lng >= 172.0 && lng <= 180.0) || (lng >= -188.0 && lng <= -180.0));
+  }
+
   function pointInPolygon(lat, lng, poly) {
     let inside = false;
     for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -304,9 +317,14 @@
       for (const v of snapped.boundary) pts.push(v);
     }
     const allInGreatLakes = pts.every(p => isInGreatLakes(p[0], p[1]));
-    const anyOnConusLand = pts.some(p => !isInGreatLakes(p[0], p[1]) && pointInPolygon(p[0], p[1], CONUS_BOUNDARY_POLYGON));
+    const anyOnUsLand = pts.some(p =>
+      !isInGreatLakes(p[0], p[1]) &&
+      (pointInPolygon(p[0], p[1], CONUS_BOUNDARY_POLYGON) ||
+       pointInPolygon(p[0], p[1], ALASKA_BOUNDARY_POLYGON) ||
+       isInWestAleutians(p[0], p[1]))
+    );
     return {
-      outOfBounds: allInGreatLakes || !anyOnConusLand,
+      outOfBounds: allInGreatLakes || !anyOnUsLand,
       reason: allInGreatLakes ? 'great_lakes' : 'outside_us'
     };
   }
@@ -465,10 +483,16 @@
 
   function toUnitMercator(boundary) {
     if (!Array.isArray(boundary) || boundary.length < 3) return null;
+    const raw0 = Number(boundary[0][1]);
+    const refLng = raw0 > 165 ? raw0 - 360 : raw0;
     const out = new Float64Array(boundary.length * 2);
     for (let i = 0; i < boundary.length; i++) {
       const lat = Math.max(-85.05, Math.min(85.05, Number(boundary[i][0])));
-      const lng = Number(boundary[i][1]);
+      let lng = Number(boundary[i][1]);
+      if (lng > 165) lng -= 360;
+      const diff = lng - refLng;
+      if (diff > 180) lng -= 360;
+      else if (diff < -180) lng += 360;
       const sinLat = Math.sin(lat * DEG2RAD);
       out[i * 2] = (lng + 180) / 360;
       out[i * 2 + 1] = 0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / FOUR_PI;
@@ -621,7 +645,8 @@
 
         const addHex = (item, color) => {
           const lat = item.centerLat ?? item.lat;
-          const lng = item.centerLng ?? item.lng;
+          const rawLng = item.centerLng ?? item.lng;
+          const lng = rawLng > 165 ? rawLng - 360 : rawLng;
           if (lat < minLat || lat > maxLat || lng < minLng || lng > maxLng) return;
 
           if (!item.unitCoords && item.boundary) {
@@ -1127,17 +1152,11 @@
     const latLngToCell = h3.latLngToCell || h3.geoToH3;
     if (typeof latLngToCell !== 'function') return [];
 
-    // Buffer +/- ~2 deg so parent Res 2 hexagons intersecting viewport edges are always captured
-    const s = Math.max(22.0, bounds.getSouth() - 2.0);
-    const n = Math.min(51.0, bounds.getNorth() + 2.0);
-    const w = Math.max(-128.0, bounds.getWest() - 2.6);
-    const e = Math.min(-65.0, bounds.getEast() + 2.6);
-    if (s > n || w > e) return [];
-
     const keys = new Set();
     try {
       const center = bounds.getCenter();
-      const centerR2 = latLngToCell(center.lat, center.lng, 2);
+      const centerLng = center.lng < -180 ? center.lng + 360 : center.lng;
+      const centerR2 = latLngToCell(center.lat, centerLng, 2);
       if (typeof h3.gridDisk === 'function') {
         for (const k of h3.gridDisk(centerR2, 1)) keys.add(k);
       } else {
@@ -1145,11 +1164,30 @@
       }
     } catch (err) {}
 
-    for (let lat = s; lat <= n; lat += 1.15) {
-      for (let lng = w; lng <= e; lng += 1.4) {
-        try {
-          keys.add(latLngToCell(lat, lng, 2));
-        } catch (err) {}
+    // Sample clipped regions separately (CONUS + Alaska including West Aleutians)
+    const regions = [
+      { minLat: 22.0, maxLat: 51.0, minLng: -128.0, maxLng: -65.0 },
+      { minLat: 50.5, maxLat: 73.0, minLng: -188.0, maxLng: -128.5 }
+    ];
+    const bSouth = bounds.getSouth() - 2.0;
+    const bNorth = bounds.getNorth() + 2.0;
+    const bWest = bounds.getWest() - 2.6;
+    const bEast = bounds.getEast() + 2.6;
+
+    for (const reg of regions) {
+      const s = Math.max(reg.minLat, bSouth);
+      const n = Math.min(reg.maxLat, bNorth);
+      const w = Math.max(reg.minLng, bWest);
+      const e = Math.min(reg.maxLng, bEast);
+      if (s > n || w > e) continue;
+
+      for (let lat = s; lat <= n; lat += 1.15) {
+        for (let lng = w; lng <= e; lng += 1.4) {
+          const normLng = lng < -180 ? lng + 360 : lng;
+          try {
+            keys.add(latLngToCell(lat, normLng, 2));
+          } catch (err) {}
+        }
       }
     }
     return Array.from(keys);

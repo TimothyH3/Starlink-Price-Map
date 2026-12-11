@@ -24,6 +24,7 @@ const CELL_COVERED_RADIUS_SQ_KM = CELL_COVERED_RADIUS_KM * CELL_COVERED_RADIUS_K
 
 const FIPS_TO_STATE = {
   '01': ['AL', 'Alabama'],
+  '02': ['AK', 'Alaska'],
   '04': ['AZ', 'Arizona'],
   '05': ['AR', 'Arkansas'],
   '06': ['CA', 'California'],
@@ -157,8 +158,9 @@ function loadPassesFromGridTs(filePath) {
       const b4 = buf[o + 4];
       const latU = b0 | (b1 << 8) | ((b2 & 0x07) << 16);
       const lngU = (b2 >> 3) | (b3 << 5) | (b4 << 13);
+      const rawLng = (lngU - 1880000) / 10000;
       coords[i * 2] = (latU + 200000) / 10000;
-      coords[i * 2 + 1] = (lngU - 1260000) / 10000;
+      coords[i * 2 + 1] = rawLng < -180 ? rawLng + 360 : rawLng;
     }
     return coords;
   });
@@ -190,6 +192,9 @@ function formatCountyLabel(countyName, stateShort) {
   if (stateShort === 'DC') return 'Washington, DC, USA';
   const clean = String(countyName || '').trim();
   if (!clean) return `${stateShort}, USA`;
+  if (stateShort === 'AK') {
+    return `${clean}, AK, USA`;
+  }
   if (/(county|parish|city|borough)$/i.test(clean)) {
     return `${clean}, ${stateShort}, USA`;
   }
@@ -284,15 +289,16 @@ function buildOfflineCountyGeocoder(topoPath) {
 
 function buildSpatialIndex(rows) {
   const LAT_MIN = 18;
-  const LAT_MAX = 56;
-  const LNG_MIN = -130;
+  const LAT_MAX = 75;
+  const LNG_MIN = -188;
   const LNG_MAX = -60;
   const LAT_BUCKET_SCALE = 10;
-  const LNG_BUCKET_SCALE = 6.5;
+  const LNG_BUCKET_SCALE = 3.0;
   const GRID_MIN_BLAT = Math.floor(LAT_MIN * LAT_BUCKET_SCALE);
   const GRID_ROWS = Math.ceil((LAT_MAX - LAT_MIN) * LAT_BUCKET_SCALE) + 2;
   const GRID_MIN_BLNG = Math.floor(LNG_MIN * LNG_BUCKET_SCALE);
   const GRID_COLS = Math.ceil((LNG_MAX - LNG_MIN) * LNG_BUCKET_SCALE) + 2;
+  const wrapIdxLng = (lng) => (lng > 0 ? lng - 360 : lng);
 
   const lats = new Float64Array(rows.length);
   const lngs = new Float64Array(rows.length);
@@ -302,8 +308,9 @@ function buildSpatialIndex(rows) {
 
   for (const row of rows) {
     const lat = Number(Array.isArray(row) ? row[1] : row.lat);
-    const lng = Number(Array.isArray(row) ? row[2] : row.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    const rawLng = Number(Array.isArray(row) ? row[2] : row.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(rawLng)) continue;
+    const lng = wrapIdxLng(rawLng);
     if (lat < LAT_MIN || lat >= LAT_MAX || lng < LNG_MIN || lng >= LNG_MAX) continue;
 
     const idx = count++;
@@ -316,9 +323,10 @@ function buildSpatialIndex(rows) {
     gridHead[cell] = idx;
   }
 
-  return function hasNearbyPoint(lat, lng) {
+  return function hasNearbyPoint(lat, rawLng) {
     if (count === 0) return false;
-    const cosLat = Math.cos(lat * (Math.PI / 180));
+    const lng = wrapIdxLng(rawLng);
+    const cosLat = Math.max(1e-6, Math.cos(lat * (Math.PI / 180)));
     const lngKmPerDeg = 111.32 * cosLat;
     const rBase = Math.floor(lat * LAT_BUCKET_SCALE) - GRID_MIN_BLAT;
     const cBase = Math.floor(lng * LNG_BUCKET_SCALE) - GRID_MIN_BLNG;
