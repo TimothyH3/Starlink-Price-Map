@@ -1,10 +1,11 @@
 /**
  * Polite local backfill bot for filling unsampled CONUS H3 cells across Pass 0 -> Pass 1 -> Pass 2.
  *
- * Uses the exact CONUS lattice in src/conusGrid.ts and the exact 8.8 km spatial coverage rule
- * from src/sampler.ts, gates all outbound Starlink HTTP calls through a global AIMD request
- * pacer (avoiding Envoy 429 burst tripping), and streams verified records through the deployed
- * Worker's /api/ingest endpoint in <= 25-record batches.
+ * Uses the exact CONUS lattice in src/conusGrid.ts, the exact 8.8 km spatial coverage rule from
+ * src/sampler.ts, and an offline US Census/Atlas county TopoJSON lookup (data/counties-10m.json)
+ * so Starlink's strictly rate-limited reverse-geocode endpoint is never called. Each cell uses
+ * 3 Starlink calls (leads -> sign-up/lead -> sign-up/pricing) gated by a global AIMD pacer, and
+ * streams verified records via /api/ingest in <= 25-record batches.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONUS_GRID_TS_PATH = path.resolve(__dirname, '..', 'src', 'conusGrid.ts');
+const COUNTIES_TOPO_PATH = path.resolve(__dirname, 'data', 'counties-10m.json');
 
 const DEFAULT_WORKER_URL = 'https://starlink-surcharge-worker.starlink-surcharge-map.workers.dev';
 const DEFAULT_STATE_FILE = path.join(os.tmpdir(), 'starlink_conus_backfill_state.json');
@@ -20,12 +22,57 @@ const DEFAULT_STATE_FILE = path.join(os.tmpdir(), 'starlink_conus_backfill_state
 const CELL_COVERED_RADIUS_KM = 8.8;
 const CELL_COVERED_RADIUS_SQ_KM = CELL_COVERED_RADIUS_KM * CELL_COVERED_RADIUS_KM;
 
-const CONUS_STATES = new Set([
-  'AL', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'FL', 'GA', 'ID', 'IL', 'IN', 'IA',
-  'KS', 'KY', 'LA', 'ME', 'MD', 'MA', 'MI', 'MN', 'MS', 'MO', 'MT', 'NE', 'NV',
-  'NH', 'NJ', 'NM', 'NY', 'NC', 'ND', 'OH', 'OK', 'OR', 'PA', 'RI', 'SC', 'SD',
-  'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY', 'DC'
-]);
+const FIPS_TO_STATE = {
+  '01': ['AL', 'Alabama'],
+  '04': ['AZ', 'Arizona'],
+  '05': ['AR', 'Arkansas'],
+  '06': ['CA', 'California'],
+  '08': ['CO', 'Colorado'],
+  '09': ['CT', 'Connecticut'],
+  '10': ['DE', 'Delaware'],
+  '11': ['DC', 'District of Columbia'],
+  '12': ['FL', 'Florida'],
+  '13': ['GA', 'Georgia'],
+  '16': ['ID', 'Idaho'],
+  '17': ['IL', 'Illinois'],
+  '18': ['IN', 'Indiana'],
+  '19': ['IA', 'Iowa'],
+  '20': ['KS', 'Kansas'],
+  '21': ['KY', 'Kentucky'],
+  '22': ['LA', 'Louisiana'],
+  '23': ['ME', 'Maine'],
+  '24': ['MD', 'Maryland'],
+  '25': ['MA', 'Massachusetts'],
+  '26': ['MI', 'Michigan'],
+  '27': ['MN', 'Minnesota'],
+  '28': ['MS', 'Mississippi'],
+  '29': ['MO', 'Missouri'],
+  '30': ['MT', 'Montana'],
+  '31': ['NE', 'Nebraska'],
+  '32': ['NV', 'Nevada'],
+  '33': ['NH', 'New Hampshire'],
+  '34': ['NJ', 'New Jersey'],
+  '35': ['NM', 'New Mexico'],
+  '36': ['NY', 'New York'],
+  '37': ['NC', 'North Carolina'],
+  '38': ['ND', 'North Dakota'],
+  '39': ['OH', 'Ohio'],
+  '40': ['OK', 'Oklahoma'],
+  '41': ['OR', 'Oregon'],
+  '42': ['PA', 'Pennsylvania'],
+  '44': ['RI', 'Rhode Island'],
+  '45': ['SC', 'South Carolina'],
+  '46': ['SD', 'South Dakota'],
+  '47': ['TN', 'Tennessee'],
+  '48': ['TX', 'Texas'],
+  '49': ['UT', 'Utah'],
+  '50': ['VT', 'Vermont'],
+  '51': ['VA', 'Virginia'],
+  '53': ['WA', 'Washington'],
+  '54': ['WV', 'West Virginia'],
+  '55': ['WI', 'Wisconsin'],
+  '56': ['WY', 'Wyoming']
+};
 
 const STARLINK_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
@@ -40,7 +87,7 @@ Options:
   --min-pass <0|1|2>      Starting CONUS pass (default: 0)
   --max-pass <0|1|2>      Ending CONUS pass (default: 2)
   --concurrency <1..8>    Parallel workers sharing global AIMD pacer (default: 1)
-  --req-gap-ms <ms>       Minimum delay between HTTP requests (default: 1200)
+  --req-gap-ms <ms>       Minimum delay between HTTP requests (default: 950)
   --max-req-gap-ms <ms>   Maximum AIMD backoff gap between requests (default: 5000)
   --ingest-batch <1..25>  Records per /api/ingest POST (default: 20)
   --worker-url <url>      Cloudflare Worker base URL
@@ -56,7 +103,7 @@ function parseArgs(argv) {
     minPass: 0,
     maxPass: 2,
     concurrency: 1,
-    minReqGapMs: 1200,
+    minReqGapMs: 950,
     maxReqGapMs: 5000,
     ingestBatch: 20,
     workerUrl: DEFAULT_WORKER_URL,
@@ -115,6 +162,124 @@ function loadPassesFromGridTs(filePath) {
     }
     return coords;
   });
+}
+
+function pointInRing(lat, lng, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    if (((xi > lat) !== (xj > lat)) && (lng < (yj - yi) * (lat - xi) / (xj - xi) + yi)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function pointInPolygonRings(lat, lng, polyRings) {
+  if (!pointInRing(lat, lng, polyRings[0])) return false;
+  for (let h = 1; h < polyRings.length; h++) {
+    if (pointInRing(lat, lng, polyRings[h])) return false;
+  }
+  return true;
+}
+
+function formatCountyLabel(countyName, stateShort) {
+  if (stateShort === 'DC') return 'Washington, DC, USA';
+  const clean = String(countyName || '').trim();
+  if (!clean) return `${stateShort}, USA`;
+  if (/(county|parish|city|borough)$/i.test(clean)) {
+    return `${clean}, ${stateShort}, USA`;
+  }
+  const suffix = stateShort === 'LA' ? 'Parish' : 'County';
+  return `${clean} ${suffix}, ${stateShort}, USA`;
+}
+
+function buildOfflineCountyGeocoder(topoPath) {
+  if (!fs.existsSync(topoPath)) {
+    throw new Error(`Offline US county boundary dataset missing: ${topoPath}`);
+  }
+  const topo = JSON.parse(fs.readFileSync(topoPath, 'utf8'));
+  const { scale, translate } = topo.transform;
+
+  const decodedArcs = topo.arcs.map((arc) => {
+    let x = 0;
+    let y = 0;
+    return arc.map(([dx, dy]) => {
+      x += dx;
+      y += dy;
+      return [y * scale[1] + translate[1], x * scale[0] + translate[0]];
+    });
+  });
+
+  const decodeRing = (arcIndices) => {
+    const ring = [];
+    for (const idx of arcIndices) {
+      const arc = idx < 0 ? [...decodedArcs[~idx]].reverse() : decodedArcs[idx];
+      for (let i = 0; i < arc.length; i++) {
+        if (i === 0 && ring.length > 0) continue;
+        ring.push(arc[i]);
+      }
+    }
+    return ring;
+  };
+
+  const decodeGeom = (geom) => {
+    if (geom.type === 'Polygon') return [geom.arcs.map(decodeRing)];
+    if (geom.type === 'MultiPolygon') return geom.arcs.map((p) => p.map(decodeRing));
+    return [];
+  };
+
+  const counties = [];
+  for (const g of topo.objects.counties.geometries) {
+    const fips = String(g.id || '').padStart(5, '0');
+    const stInfo = FIPS_TO_STATE[fips.slice(0, 2)];
+    if (!stInfo) continue;
+
+    const polys = decodeGeom(g);
+    let minLat = 90;
+    let maxLat = -90;
+    let minLng = 180;
+    let maxLng = -180;
+    for (const poly of polys) {
+      for (const [la, ln] of poly[0]) {
+        if (la < minLat) minLat = la;
+        if (la > maxLat) maxLat = la;
+        if (ln < minLng) minLng = ln;
+        if (ln > maxLng) maxLng = ln;
+      }
+    }
+
+    counties.push({
+      stateShort: stInfo[0],
+      stateLong: stInfo[1],
+      countyName: g.properties?.name || '',
+      polys,
+      minLat,
+      maxLat,
+      minLng,
+      maxLng
+    });
+  }
+
+  return function resolveOfflineConusCounty(lat, lng) {
+    for (const c of counties) {
+      if (lat < c.minLat || lat > c.maxLat || lng < c.minLng || lng > c.maxLng) continue;
+      for (const p of c.polys) {
+        if (pointInPolygonRings(lat, lng, p)) {
+          return {
+            stateShort: c.stateShort,
+            stateLong: c.stateLong,
+            countyName: c.countyName,
+            locationName: formatCountyLabel(c.countyName, c.stateShort)
+          };
+        }
+      }
+    }
+    return null;
+  };
 }
 
 function buildSpatialIndex(rows) {
@@ -214,65 +379,8 @@ function saveState(stateFile, state) {
   }
 }
 
-function resolveConusGeocode(geoContent) {
-  const firstMatch = geoContent[0];
-  const comps = {};
-  for (const entry of geoContent) {
-    for (const c of entry.address_components || []) {
-      for (const t of c.types || []) {
-        if (!comps[t]) {
-          comps[t] = { short_name: c.short_name, long_name: c.long_name };
-        }
-      }
-    }
-  }
-
-  const country = comps.country?.short_name || '';
-  const stateShort = comps.administrative_area_level_1?.short_name || '';
-  const stateLong = comps.administrative_area_level_1?.long_name || '';
-  const county = comps.administrative_area_level_2?.long_name || '';
-  const city = comps.locality?.long_name || '';
-  const zipCode = comps.postal_code?.short_name || '';
-
-  if (country !== 'US' || !CONUS_STATES.has(stateShort)) {
-    return { valid: false, country, stateShort, firstAddress: firstMatch?.formatted_address || '' };
-  }
-
-  const genericStateUnnamed = stateLong ? `Unnamed Road, ${stateLong}, USA` : '';
-  const readableMatch = geoContent.find((entry) => {
-    const addr = entry.formatted_address || '';
-    const types = entry.types || [];
-    if (!addr || !addr.includes(',')) return false;
-    if (types.includes('administrative_area_level_1') || types.includes('country')) return false;
-    if (genericStateUnnamed && addr === genericStateUnnamed) return false;
-    return true;
-  });
-
-  const fallbackRegionLabel = county
-    ? `${county}, ${stateShort}, USA`
-    : city
-      ? `${city}, ${stateShort}, USA`
-      : `${stateLong || stateShort}, USA`;
-
-  const resolvedLocationName = (firstMatch?.formatted_address && firstMatch.formatted_address.includes(','))
-    ? firstMatch.formatted_address
-    : (readableMatch?.formatted_address || fallbackRegionLabel);
-
-  return {
-    valid: true,
-    country,
-    stateShort,
-    stateLong,
-    city,
-    zipCode,
-    formattedAddress: firstMatch?.formatted_address || resolvedLocationName,
-    placeId: firstMatch?.place_id || readableMatch?.place_id,
-    locationName: resolvedLocationName
-  };
-}
-
 /**
- * Serialized global AIMD HTTP request pacer preventing bursty 429 collisions across concurrent workers.
+ * Serialized global AIMD HTTP request pacer preventing bursty 429 collisions across workers.
  */
 class RateLimitControl {
   constructor(minReqGapMs, maxReqGapMs) {
@@ -297,7 +405,7 @@ class RateLimitControl {
           await sleep(gateAt - now);
           continue;
         }
-        const jitter = Math.floor(Math.random() * Math.max(40, Math.round(this.currentGapMs * 0.25)));
+        const jitter = Math.floor(Math.random() * Math.max(40, Math.round(this.currentGapMs * 0.2)));
         this.nextSlotAt = Date.now() + this.currentGapMs + jitter;
         return;
       }
@@ -309,7 +417,6 @@ class RateLimitControl {
   onSuccess() {
     this.consecutive429s = 0;
     this.cleanStreak++;
-    // Gently probe slightly faster after 60 clean requests without touching Envoy limits
     if (this.cleanStreak >= 60 && this.currentGapMs > this.baseGapMs) {
       this.currentGapMs = Math.max(this.baseGapMs, this.currentGapMs - 25);
       this.cleanStreak = 0;
@@ -326,7 +433,6 @@ class RateLimitControl {
     if (status === 429) {
       this.cleanStreak = 0;
       const now = Date.now();
-      // Ignore multiple concurrent workers reporting the same cooldown window
       if (now < this.pauseUntil) {
         return;
       }
@@ -400,36 +506,21 @@ async function fetchJsonWithRetry(url, init, rateCtrl) {
   return { aborted: false, ok: false, status: 0, data: null };
 }
 
-async function probeStarlinkDirect(lat, lng, rateCtrl) {
-  const geo = await fetchJsonWithRetry(
-    `https://starlink.com/api/marketing/v1/addresses/reverse-geocode?latitude=${lat}&longitude=${lng}`,
-    { headers: STARLINK_HEADERS },
-    rateCtrl
-  );
-  if (geo.aborted) return { type: 'aborted' };
-  if (!geo.ok || !Array.isArray(geo.data?.content) || geo.data.content.length === 0) {
-    return { type: 'error', reason: `reverse-geocode failed (status=${geo.status})` };
-  }
-
-  const resolved = resolveConusGeocode(geo.data.content);
-  if (!resolved.valid) {
-    return { type: 'oob', reason: `outside CONUS (${resolved.stateShort}, ${resolved.country})` };
-  }
-
+async function probeStarlinkDirect(target, rateCtrl) {
+  const { lat, lng, geo } = target;
   const leadPayload = {
     source: 0,
     sourceV2: '1',
     leadAttributes: { page: '/residential', activation: 'false' },
-    countryCode: resolved.country,
+    countryCode: 'US',
     locale: 'en-US',
     latitude: lat,
     longitude: lng,
-    formattedAddress: resolved.formattedAddress,
-    placeId: resolved.placeId,
-    zipCode: resolved.zipCode,
-    region: resolved.stateShort,
-    administrativeArea: resolved.stateLong,
-    locality: resolved.city
+    formattedAddress: geo.locationName,
+    zipCode: '',
+    region: geo.stateShort,
+    administrativeArea: geo.stateLong,
+    locality: geo.countyName
   };
 
   const lead = await fetchJsonWithRetry(
@@ -511,7 +602,7 @@ async function probeStarlinkDirect(lat, lng, rateCtrl) {
       status,
       sample_type: 'backfill_bot',
       adjustment_description: adjustmentDesc,
-      location_name: resolved.locationName || `${resolved.city}, ${resolved.stateShort}`
+      location_name: geo.locationName
     }
   };
 }
@@ -554,7 +645,10 @@ async function main() {
     printHelp();
     return;
   }
+
+  console.log('Loading offline CONUS lattice and US county boundary polygons...');
   const passes = loadPassesFromGridTs(CONUS_GRID_TS_PATH);
+  const resolveOfflineCounty = buildOfflineCountyGeocoder(COUNTIES_TOPO_PATH);
   const state = loadState(opts.stateFile);
 
   console.log(`Fetching existing points from ${opts.workerUrl}/api/points ...`);
@@ -565,10 +659,11 @@ async function main() {
   const existingRows = await ptsResp.json();
   const hasNearby = buildSpatialIndex(existingRows);
 
-  console.log(`Loaded ${existingRows.length} existing Supabase points and ${state.skippedKeys.size} skipped wilderness entries.`);
+  console.log(`Loaded ${existingRows.length} existing Supabase points and ${state.skippedKeys.size} skipped border entries.`);
 
   const passQueues = [[], [], []];
   let totalQueued = 0;
+  let preSkippedOob = 0;
 
   for (let p = opts.minPass; p <= opts.maxPass; p++) {
     const coords = passes[p];
@@ -579,10 +674,23 @@ async function main() {
       const lng = coords[i * 2 + 1];
       const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
       if (hasNearby(lat, lng) || state.skippedKeys.has(key)) continue;
-      passQueues[p].push({ pass: p, idx: i, lat, lng, key });
+
+      const geo = resolveOfflineCounty(lat, lng);
+      if (!geo) {
+        state.skippedKeys.add(key);
+        preSkippedOob++;
+        continue;
+      }
+
+      passQueues[p].push({ pass: p, idx: i, lat, lng, key, geo });
       totalQueued++;
     }
-    console.log(`Pass ${p}: ${passQueues[p].length} unsampled cells queued (of ${total} grid points).`);
+    console.log(`Pass ${p}: ${passQueues[p].length} unsampled US county cells queued (of ${total} grid points).`);
+  }
+
+  if (preSkippedOob > 0) {
+    console.log(`Filtered ${preSkippedOob} edge/shoreline coordinates outside US county boundaries offline (0 network requests).`);
+    saveState(opts.stateFile, state);
   }
 
   if (totalQueued === 0) {
@@ -599,7 +707,6 @@ async function main() {
     processed: 0,
     probedOk: 0,
     savedTotal: 0,
-    skippedOob: 0,
     failed: 0,
     ingestErrors: 0,
     startedAt: Date.now()
@@ -661,7 +768,7 @@ async function main() {
         if (idx >= queue.length) break;
 
         const target = queue[idx];
-        const res = await probeStarlinkDirect(target.lat, target.lng, rateCtrl);
+        const res = await probeStarlinkDirect(target, rateCtrl);
 
         stats.processed++;
         passDone++;
@@ -674,21 +781,18 @@ async function main() {
           if (pendingIngest.length >= opts.ingestBatch) {
             await queueFlush(false);
           }
-        } else if (res.type === 'oob') {
-          stats.skippedOob++;
-          state.skippedKeys.add(target.key);
         } else {
           stats.failed++;
         }
 
-        if (stats.processed % 25 === 0 || passDone === queue.length) {
+        if (stats.processed % 20 === 0 || passDone === queue.length) {
           const elapsed = Date.now() - stats.startedAt;
           const ratePerSec = stats.processed / Math.max(0.1, elapsed / 1000);
           const remainingAll = totalQueued - stats.processed;
           const etaMs = (remainingAll / Math.max(0.05, ratePerSec)) * 1000;
           console.log(
             `[Pass ${p} ${passDone}/${queue.length} | Total ${stats.processed}/${totalQueued}] ` +
-            `ok=${stats.probedOk} saved=${stats.savedTotal} oob=${stats.skippedOob} err=${stats.failed} ` +
+            `ok=${stats.probedOk} saved=${stats.savedTotal} err=${stats.failed} ` +
             `gap=${rateCtrl.currentGapMs}ms (${ratePerSec.toFixed(2)} cells/s, ETA ${formatDuration(etaMs)})`
           );
           saveState(opts.stateFile, { skippedKeys: state.skippedKeys, stats });
@@ -717,7 +821,7 @@ async function main() {
     processed: stats.processed,
     probedOk: stats.probedOk,
     savedTotal: stats.savedTotal,
-    skippedOob: stats.skippedOob,
+    preSkippedOob,
     failed: stats.failed,
     ingestErrors: stats.ingestErrors,
     finalReqGapMs: rateCtrl.currentGapMs,
