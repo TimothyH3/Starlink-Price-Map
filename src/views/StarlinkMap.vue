@@ -393,13 +393,13 @@ const configuredWorkerUrl = isSafeWorkerEndpoint(runtimeCfg.WORKER_API_URL) ? ru
 const workerApiUrl = ref(savedWorkerUrl || configuredWorkerUrl || DEFAULT_WORKER_URL);
 
 const THEME_STORAGE_KEY = 'portfolio-theme-mode';
-const LOWEST_HEX_ZOOM = 6;
+const LOWEST_HEX_ZOOM = 7;
 const CELL_FADE_MS = 380;
 const MODE_FADE_MS = 220;
 const DEG2RAD = Math.PI / 180;
 const FOUR_PI = 4 * Math.PI;
 const LIVE_CHECK_MAINTENANCE = true;
-const CLIENT_VERSION = '2.15.0';
+const CLIENT_VERSION = '2.16.0';
 const STATUS_FROM_CODE = ['discounted', 'standard', 'congested', 'high_demand', 'sold_out'] as const;
 let lastTouchInteractionAt = 0;
 
@@ -953,8 +953,8 @@ function createHexCanvasLayers() {
 
       const topLeftLL = this._map.layerPointToLatLng(b.min);
       const botRightLL = this._map.layerPointToLatLng(b.max);
-      const marginLat = zoom <= 5 ? 3.0 : 0.35;
-      const marginLng = zoom <= 5 ? 4.0 : 0.45;
+      const marginLat = zoom < LOWEST_HEX_ZOOM ? 3.0 : 0.35;
+      const marginLng = zoom < LOWEST_HEX_ZOOM ? 4.0 : 0.45;
       const minLat = Math.min(topLeftLL.lat, botRightLL.lat) - marginLat;
       const maxLat = Math.max(topLeftLL.lat, botRightLL.lat) + marginLat;
       const minLng = Math.min(topLeftLL.lng, botRightLL.lng) - marginLng;
@@ -1000,7 +1000,7 @@ function createHexCanvasLayers() {
       if (zoom <= 4) {
         const list = gigaHexData.length > 0 ? gigaHexData : (megaHexData.length > 0 ? megaHexData : macroHexData);
         for (let i = 0; i < list.length; i++) addHex(list[i], list[i].color);
-      } else if (zoom === 5) {
+      } else if (zoom < LOWEST_HEX_ZOOM) {
         for (let i = 0; i < macroHexData.length; i++) addHex(macroHexData[i], macroHexData[i].color);
       } else {
         for (const cell of indexedCells.values()) {
@@ -1264,7 +1264,7 @@ async function initMap() {
 
   function getZoomMode(z: number): string {
     if (z <= 4) return 'outermost';
-    if (z === 5) return 'regional';
+    if (z < LOWEST_HEX_ZOOM) return 'regional';
     return 'cells';
   }
 
