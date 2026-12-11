@@ -33,8 +33,8 @@ import {
   renderAnalyticsDashboardHtml
 } from './analytics';
 
-export const CLIENT_VERSION = '2.21.0';
-export const LIVE_CHECK_MAINTENANCE = true;
+export const CLIENT_VERSION = '2.22.0';
+export const LIVE_CHECK_MAINTENANCE = false;
 
 export interface Env {
   SUPABASE_URL: string;

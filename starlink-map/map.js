@@ -88,8 +88,8 @@
   const MODE_FADE_MS = 220;
   const DEG2RAD = Math.PI / 180;
   const FOUR_PI = 4 * Math.PI;
-  const LIVE_CHECK_MAINTENANCE = true;
-  const CLIENT_VERSION = '2.21.0';
+  const LIVE_CHECK_MAINTENANCE = false;
+  const CLIENT_VERSION = '2.22.0';
   const CHUNK_BATCH_SIZE = 10;
   const CHUNK_MAX_CONCURRENCY = 2;
   let lastTouchInteractionAt = 0;
