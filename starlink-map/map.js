@@ -89,9 +89,42 @@
   const DEG2RAD = Math.PI / 180;
   const FOUR_PI = 4 * Math.PI;
   const LIVE_CHECK_MAINTENANCE = true;
-  const CLIENT_VERSION = '2.14.0';
+  const CLIENT_VERSION = '2.15.0';
   let lastTouchInteractionAt = 0;
   let isMobileDetailsExpanded = false;
+
+  function getDeviceCategory() {
+    const w = window.innerWidth || document.documentElement.clientWidth || 1024;
+    if (w <= 768) return 'mobile';
+    if (w <= 1024) return 'tablet';
+    return 'desktop';
+  }
+
+  function trackMapEvent(eventName, metric) {
+    try {
+      const endpoint = `${getWorkerOrigin()}/api/track`;
+      const json = JSON.stringify({
+        site: 'starlink-map',
+        events: [{
+          event: eventName,
+          metric: metric || 'default',
+          ref: document.referrer || ''
+        }]
+      });
+      if (navigator.sendBeacon) {
+        const blob = new Blob([json], { type: 'text/plain;charset=UTF-8' });
+        if (navigator.sendBeacon(endpoint, blob)) return;
+      }
+      if (window.fetch) {
+        fetch(endpoint, {
+          method: 'POST',
+          body: json,
+          keepalive: true,
+          mode: 'cors'
+        }).catch(() => {});
+      }
+    } catch (e) {}
+  }
 
   function isMobileViewport() {
     return window.innerWidth <= 768;
@@ -1066,6 +1099,7 @@
 
     loadData();
     bindDomEvents();
+    trackMapEvent('page_view', getDeviceCategory());
   }
 
   // Client-side H3 aggregation fallback to guarantee all 3 zoom resolutions exist
@@ -1660,6 +1694,9 @@
         card.classList.toggle('details-expanded', isMobileDetailsExpanded);
         this.setAttribute('aria-expanded', isMobileDetailsExpanded ? 'true' : 'false');
         if (label) label.textContent = isMobileDetailsExpanded ? 'HIDE DETAILS' : 'DETAILS';
+        if (isMobileDetailsExpanded) {
+          trackMapEvent('mobile_details_expand', 'expanded');
+        }
         const sidebar = document.getElementById('telemetry-sidebar');
         if (sidebar && isMobileDetailsExpanded) {
           sidebar.scrollTop = 0;
@@ -1696,6 +1733,16 @@
         cost >= 130 ? 'tier-congested' :
           cost > 55 ? 'tier-standard' :
             'tier-discount';
+
+    if (!preserveExpand) {
+      const tierMetric = isSold ? 'sold_out' :
+        isUnsampled ? 'unsampled' :
+          cost >= 170 ? 'high_demand' :
+            cost >= 130 ? 'congested' :
+              cost > 55 ? 'standard' :
+                'discounted';
+      trackMapEvent('cell_inspect', tierMetric);
+    }
 
     let tierTitle = isSold ? 'UNAVAILABLE (SOLD OUT)' :
       cost >= 170 ? '$170+ HIGH CONGESTION COST' :
@@ -1815,6 +1862,7 @@
   }
 
   function displayOutOfBoundsNotice(lat, lng, boundary, reason) {
+    trackMapEvent('cell_inspect', 'out_of_bounds');
     isMobileDetailsExpanded = false;
     const sidebar = document.getElementById('telemetry-sidebar');
     if (sidebar) sidebar.classList.add('has-selection');
@@ -2129,6 +2177,7 @@
         dropdown.className = 'search-dropdown';
 
         map.flyTo([lat, lon], 9, { duration: 1.4 });
+        trackMapEvent('address_search', 'nominatim');
         handleCoordinateSelection(lat, lon, { skipAutoZoom: true });
       });
     });
@@ -2141,7 +2190,9 @@
     const themeBtn = document.getElementById('theme-toggle-btn');
     if (themeBtn) {
       themeBtn.addEventListener('click', function () {
-        applyTheme(currentTheme === 'dark' ? 'light' : 'dark', true);
+        const nextTheme = currentTheme === 'dark' ? 'light' : 'dark';
+        applyTheme(nextTheme, true);
+        trackMapEvent('theme_toggle', nextTheme);
         themeBtn.blur();
       });
     }
@@ -2190,12 +2241,12 @@
     }
 
     const jumps = {
-      'jump-pnw': { coords: [45.5, -120.5], zoom: 6 },
-      'jump-west': { coords: [38.5, -109.5], zoom: 6 },
-      'jump-appalachia': { coords: [36.5, -83.0], zoom: 6 },
-      'jump-southeast': { coords: [32.5, -85.5], zoom: 6 },
-      'jump-texas': { coords: [31.0, -99.0], zoom: 6 },
-      'jump-reset': { coords: [39.8283, -98.5795], zoom: 5 }
+      'jump-pnw': { coords: [45.5, -120.5], zoom: 6, label: 'Pacific NW' },
+      'jump-west': { coords: [38.5, -109.5], zoom: 6, label: 'Intermountain' },
+      'jump-appalachia': { coords: [36.5, -83.0], zoom: 6, label: 'Appalachia' },
+      'jump-southeast': { coords: [32.5, -85.5], zoom: 6, label: 'Southeast' },
+      'jump-texas': { coords: [31.0, -99.0], zoom: 6, label: 'Texas' },
+      'jump-reset': { coords: [39.8283, -98.5795], zoom: 5, label: 'Reset US' }
     };
 
     Object.keys(jumps).forEach(id => {
@@ -2204,6 +2255,7 @@
         btn.addEventListener('click', function () {
           closeRegionsMenu();
           const j = jumps[id];
+          trackMapEvent('region_jump', j.label);
           const targetZoom = id === 'jump-reset' ? (isMobileViewport() ? 3 : 5) : j.zoom;
           if (targetZoom >= LOWEST_HEX_ZOOM) {
             ensureChunkForCoordinate(j.coords[0], j.coords[1]);

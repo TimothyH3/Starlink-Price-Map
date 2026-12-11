@@ -399,9 +399,43 @@ const MODE_FADE_MS = 220;
 const DEG2RAD = Math.PI / 180;
 const FOUR_PI = 4 * Math.PI;
 const LIVE_CHECK_MAINTENANCE = true;
-const CLIENT_VERSION = '2.14.0';
+const CLIENT_VERSION = '2.15.0';
 const STATUS_FROM_CODE = ['discounted', 'standard', 'congested', 'high_demand', 'sold_out'] as const;
 let lastTouchInteractionAt = 0;
+
+function getDeviceCategory(): string {
+  if (typeof window === 'undefined') return 'desktop';
+  const w = window.innerWidth || document.documentElement.clientWidth || 1024;
+  if (w <= 768) return 'mobile';
+  if (w <= 1024) return 'tablet';
+  return 'desktop';
+}
+
+function trackMapEvent(eventName: string, metric?: string) {
+  try {
+    const endpoint = `${getWorkerOrigin()}/api/track`;
+    const json = JSON.stringify({
+      site: 'starlink-map',
+      events: [{
+        event: eventName,
+        metric: metric || 'default',
+        ref: document.referrer || ''
+      }]
+    });
+    if (navigator.sendBeacon) {
+      const blob = new Blob([json], { type: 'text/plain;charset=UTF-8' });
+      if (navigator.sendBeacon(endpoint, blob)) return;
+    }
+    if (window.fetch) {
+      fetch(endpoint, {
+        method: 'POST',
+        body: json,
+        keepalive: true,
+        mode: 'cors'
+      }).catch(() => {});
+    }
+  } catch {}
+}
 
 function isMobileViewport(): boolean {
   return typeof window !== 'undefined' && window.innerWidth <= 768;
@@ -1298,6 +1332,7 @@ async function initMap() {
   });
 
   await fetchSurchargeData();
+  trackMapEvent('page_view', getDeviceCategory());
 }
 
 function loadLeafletScript(): Promise<void> {
@@ -1773,6 +1808,7 @@ function ensureLowestHexZoom(lat: number, lng: number) {
 
 function toggleTheme() {
   themeMode.value = themeMode.value === 'dark' ? 'light' : 'dark';
+  trackMapEvent('theme_toggle', themeMode.value);
   document.documentElement.setAttribute('data-theme', themeMode.value);
   try { localStorage.setItem(THEME_STORAGE_KEY, themeMode.value); } catch {}
   const urls = ESRI_TILES[themeMode.value];
@@ -1832,9 +1868,24 @@ async function handleMapClick(lat: number, lng: number, options: { skipAutoZoom?
 
   if (existingNode) {
     inspectPoint(existingNode);
+    const pricing = getPointPricing(existingNode);
+    const cost = pricing.total !== null ? pricing.total : 120;
+    const tierMetric = existingNode.status === 'sold_out'
+      ? 'sold_out'
+      : pricing.isUnsampled
+        ? 'unsampled'
+        : cost >= 170
+          ? 'high_demand'
+          : cost >= 130
+            ? 'congested'
+            : cost > 55
+              ? 'standard'
+              : 'discounted';
+    trackMapEvent('cell_inspect', tierMetric);
   } else {
     const boundaryCheck = isCellOutOfBounds(snapped);
     if (boundaryCheck.outOfBounds) {
+      trackMapEvent('cell_inspect', 'out_of_bounds');
       inspectedLocation.value = {
         lat: snapped.centerLat,
         lng: snapped.centerLng,
@@ -1845,6 +1896,7 @@ async function handleMapClick(lat: number, lng: number, options: { skipAutoZoom?
       };
       dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, true, true);
     } else {
+      trackMapEvent('cell_inspect', 'unsampled');
       inspectedLocation.value = {
         lat: snapped.centerLat,
         lng: snapped.centerLng,
@@ -2178,6 +2230,7 @@ function selectSearchResult(item: any) {
     searchInputRef.value.blur();
   }
   mapInstance.flyTo([item.lat, item.lon], 9, { duration: 1.4 });
+  trackMapEvent('address_search', 'nominatim');
   handleMapClick(item.lat, item.lon, { skipAutoZoom: true });
 }
 
@@ -2211,16 +2264,28 @@ function toggleRegionsMenu() {
 
 function selectRegion(center: [number, number], zoom: number) {
   isRegionsMenuOpen.value = false;
+  const labelMap: Record<string, string> = {
+    '45.5,-120.5': 'Pacific NW',
+    '38.5,-109.5': 'Intermountain',
+    '36.5,-83': 'Appalachia',
+    '32.5,-85.5': 'Southeast',
+    '31,-99': 'Texas'
+  };
+  trackMapEvent('region_jump', labelMap[`${center[0]},${center[1]}`] || 'Region');
   flyToRegion(center, zoom);
 }
 
 function selectResetUs() {
   isRegionsMenuOpen.value = false;
+  trackMapEvent('region_jump', 'Reset US');
   resetMapBounds();
 }
 
 function toggleMobileDetails() {
   isMobileDetailsExpanded.value = !isMobileDetailsExpanded.value;
+  if (isMobileDetailsExpanded.value) {
+    trackMapEvent('mobile_details_expand', 'expanded');
+  }
 }
 
 function closeSidebar() {

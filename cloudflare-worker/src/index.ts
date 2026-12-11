@@ -27,7 +27,13 @@ import {
   computeH3Hierarchy
 } from './edgeCache';
 
-export const CLIENT_VERSION = '2.14.0';
+import {
+  handleTrackAnalytics,
+  handleGetAnalyticsSummary,
+  renderAnalyticsDashboardHtml
+} from './analytics';
+
+export const CLIENT_VERSION = '2.15.0';
 export const LIVE_CHECK_MAINTENANCE = true;
 
 export interface Env {
@@ -313,6 +319,11 @@ export default {
     const pathname = url.pathname;
     const supabaseKey = env.SUPABASE_SERVICE_ROLE_KEY || '';
 
+    // Privacy-first user analytics ingestion endpoint (Origin-validated, cookieless)
+    if (request.method === 'POST' && (pathname === '/track' || pathname === '/api/track')) {
+      return handleTrackAnalytics(request, env.DB, corsHeaders, env.ADMIN_API_KEY || '');
+    }
+
     // Ingest batch endpoint (authenticated + bounded + schema-validated)
     if (request.method === 'POST' && (pathname === '/ingest' || pathname === '/api/ingest')) {
       const authError = await requireAdminAuth(request, env, corsHeaders);
@@ -469,6 +480,25 @@ export default {
           { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
+    }
+
+    // Built-in Analytics Dashboard UI (client fetches protected /api/analytics with ADMIN_API_KEY)
+    if (request.method === 'GET' && (pathname === '/analytics' || pathname === '/analytics/')) {
+      return renderAnalyticsDashboardHtml();
+    }
+
+    // Authenticated Analytics Summary JSON API
+    if (request.method === 'GET' && pathname === '/api/analytics') {
+      const authError = await requireAdminAuth(request, env, corsHeaders);
+      if (authError) return authError;
+      if (!env.DB) {
+        return new Response(
+          JSON.stringify({ error: 'D1 binding DB is not configured.' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      const daysParam = parseInt(url.searchParams.get('days') || '30', 10) || 30;
+      return handleGetAnalyticsSummary(env.DB, daysParam, corsHeaders);
     }
 
     // D1 Edge Cache bootstrap, sync, and maintenance endpoint (Admin Auth; mutations require POST)
