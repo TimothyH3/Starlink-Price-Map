@@ -21,14 +21,18 @@
 
   // State Management
   let map = null;
-  let canvasRenderer = null;
+  let hexBaseLayer = null;
+  let hexHaloLayer = null;
   let baseTileLayer = null;
   let refTileLayer = null;
-  let markersLayer = null;
   let activeRadarPin = null;
   let activeSelectionHex = null;
   let sharedCellTooltip = null;
-  let renderedCellBounds = null;
+  let hoverCursorLatLng = null;
+  let hoveredCellKey = null;
+  let hoverRafId = 0;
+  let modeFadeStart = 0;
+  let macroFadeStart = 0;
   let macroStatsMeta = null;
   let fallbackAllPointsLoaded = false;
   let selectionRequestSeq = 0;
@@ -46,8 +50,12 @@
   const STATUS_FROM_CODE = ['discounted', 'standard', 'congested', 'high_demand', 'sold_out'];
   const THEME_STORAGE_KEY = 'portfolio-theme-mode';
   const LOWEST_HEX_ZOOM = 6; // Zoom threshold where Res 5 individual cells layer renders
+  const CELL_FADE_MS = 380;
+  const MODE_FADE_MS = 220;
+  const DEG2RAD = Math.PI / 180;
+  const FOUR_PI = 4 * Math.PI;
   const LIVE_CHECK_MAINTENANCE = true;
-  const CLIENT_VERSION = '2.9.0';
+  const CLIENT_VERSION = '2.10.0';
 
   function getWorkerOrigin() {
     try {
@@ -124,7 +132,7 @@
       refTileLayer.setUrl(urls.ref);
     }
 
-    if (map && markersLayer) {
+    if (map && hexBaseLayer) {
       renderMarkers();
     }
 
@@ -450,17 +458,436 @@
     }
   }
 
+  function easeOutCubic(t) {
+    const inv = 1 - t;
+    return 1 - inv * inv * inv;
+  }
+
+  function toUnitMercator(boundary) {
+    if (!Array.isArray(boundary) || boundary.length < 3) return null;
+    const out = new Float64Array(boundary.length * 2);
+    for (let i = 0; i < boundary.length; i++) {
+      const lat = Math.max(-85.05, Math.min(85.05, Number(boundary[i][0])));
+      const lng = Number(boundary[i][1]);
+      const sinLat = Math.sin(lat * DEG2RAD);
+      out[i * 2] = (lng + 180) / 360;
+      out[i * 2 + 1] = 0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / FOUR_PI;
+    }
+    return out;
+  }
+
+  function attachMacroGeometryCache(list, fadeTimestamp) {
+    if (!Array.isArray(list)) return [];
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      if (!m.unitCoords && m.boundary) {
+        m.unitCoords = toUnitMercator(m.boundary);
+      }
+      if (!m.fadeStart && fadeTimestamp) {
+        m.fadeStart = fadeTimestamp;
+      }
+    }
+    return list;
+  }
+
+  function traceUnitHex(ctx, unitCoords, scale, ox, oy) {
+    const len = unitCoords.length;
+    ctx.moveTo(unitCoords[0] * scale - ox, unitCoords[1] * scale - oy);
+    for (let i = 2; i < len; i += 2) {
+      ctx.lineTo(unitCoords[i] * scale - ox, unitCoords[i + 1] * scale - oy);
+    }
+    ctx.closePath();
+  }
+
+  function createHexCanvasLayers() {
+    const BaseCanvasLayer = L.Renderer.extend({
+      options: { padding: 0.35 },
+
+      _initContainer: function () {
+        const canvas = this._container = document.createElement('canvas');
+        canvas.className = 'leaflet-layer starlink-hex-base-canvas';
+        canvas.style.pointerEvents = 'none';
+        this._ctx = canvas.getContext('2d', { alpha: true });
+        this._fadeRaf = 0;
+        this._pendingMoveRedraw = false;
+      },
+
+      _destroyContainer: function () {
+        if (this._fadeRaf) cancelAnimationFrame(this._fadeRaf);
+        this._fadeRaf = 0;
+        delete this._ctx;
+        L.DomUtil.remove(this._container);
+        delete this._container;
+      },
+
+      getEvents: function () {
+        const events = L.Renderer.prototype.getEvents.call(this);
+        events.move = this._onMoveCheck;
+        return events;
+      },
+
+      _onMoveCheck: function () {
+        if (!this._map || !this._bounds || this._map._animatingZoom) return;
+        const size = this._map.getSize();
+        const viewMin = this._map.containerPointToLayerPoint([0, 0]);
+        const viewMax = this._map.containerPointToLayerPoint(size);
+        if (
+          viewMin.x < this._bounds.min.x ||
+          viewMin.y < this._bounds.min.y ||
+          viewMax.x > this._bounds.max.x ||
+          viewMax.y > this._bounds.max.y
+        ) {
+          if (!this._pendingMoveRedraw) {
+            this._pendingMoveRedraw = true;
+            requestAnimationFrame(() => {
+              this._pendingMoveRedraw = false;
+              if (this._map) this._update();
+            });
+          }
+        }
+        if (this._map.getZoom() >= LOWEST_HEX_ZOOM) {
+          ensureVisibleChunks();
+        }
+      },
+
+      _update: function () {
+        if (!this._map || (this._map._animatingZoom && this._bounds)) return;
+        L.Renderer.prototype._update.call(this);
+        const b = this._bounds;
+        const container = this._container;
+        const size = b.getSize();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        this._dpr = dpr;
+        L.DomUtil.setPosition(container, b.min);
+        const targetW = Math.max(1, Math.round(size.x * dpr));
+        const targetH = Math.max(1, Math.round(size.y * dpr));
+        if (container.width !== targetW || container.height !== targetH) {
+          container.width = targetW;
+          container.height = targetH;
+          container.style.width = size.x + 'px';
+          container.style.height = size.y + 'px';
+        }
+        this._renderZoom = this._map.getZoom();
+        this._renderPixelOrigin = this._map.getPixelOrigin();
+        this._draw();
+      },
+
+      redraw: function () {
+        if (!this._map || this._map._animatingZoom) return;
+        if (!this._bounds) {
+          this._update();
+        } else {
+          this._draw();
+        }
+      },
+
+      _draw: function () {
+        if (!this._ctx || !this._map || !this._bounds) return;
+        if (this._fadeRaf) {
+          cancelAnimationFrame(this._fadeRaf);
+          this._fadeRaf = 0;
+        }
+
+        const ctx = this._ctx;
+        const b = this._bounds;
+        const size = b.getSize();
+        const dpr = this._dpr || 1;
+        const zoom = this._renderZoom ?? this._map.getZoom();
+        const pixelOrigin = this._renderPixelOrigin || this._map.getPixelOrigin();
+        const scale = 256 * Math.pow(2, zoom);
+        const ox = pixelOrigin.x;
+        const oy = pixelOrigin.y;
+
+        ctx.setTransform(dpr, 0, 0, dpr, -b.min.x * dpr, -b.min.y * dpr);
+        ctx.clearRect(b.min.x, b.min.y, size.x, size.y);
+
+        const now = performance.now();
+        const baseAlpha = currentTheme === 'light' ? 0.42 : 0.48;
+        const modeElapsed = modeFadeStart > 0 ? now - modeFadeStart : MODE_FADE_MS;
+        const modeProgress = modeElapsed >= MODE_FADE_MS ? 1 : Math.max(0.05, easeOutCubic(modeElapsed / MODE_FADE_MS));
+
+        const topLeftLL = this._map.layerPointToLatLng(b.min);
+        const botRightLL = this._map.layerPointToLatLng(b.max);
+        const marginLat = zoom <= 5 ? 3.0 : 0.35;
+        const marginLng = zoom <= 5 ? 4.0 : 0.45;
+        const minLat = Math.min(topLeftLL.lat, botRightLL.lat) - marginLat;
+        const maxLat = Math.max(topLeftLL.lat, botRightLL.lat) + marginLat;
+        const minLng = Math.min(topLeftLL.lng, botRightLL.lng) - marginLng;
+        const maxLng = Math.max(topLeftLL.lng, botRightLL.lng) + marginLng;
+
+        const settled = new Map();
+        const fading = new Map();
+        let hasActiveFade = modeProgress < 1;
+
+        const addHex = (item, color) => {
+          const lat = item.centerLat ?? item.lat;
+          const lng = item.centerLng ?? item.lng;
+          if (lat < minLat || lat > maxLat || lng < minLng || lng > maxLng) return;
+
+          if (!item.unitCoords && item.boundary) {
+            item.unitCoords = toUnitMercator(item.boundary);
+          }
+          if (!item.unitCoords) return;
+
+          const fStart = item.fadeStart || 0;
+          const age = fStart > 0 ? now - fStart : CELL_FADE_MS;
+          if (age >= 0 && age < CELL_FADE_MS) {
+            hasActiveFade = true;
+            const step = Math.max(0.08, Math.round(easeOutCubic(age / CELL_FADE_MS) * 12) / 12);
+            const key = `${step}|${color}`;
+            let bucket = fading.get(key);
+            if (!bucket) {
+              bucket = { step, color, items: [] };
+              fading.set(key, bucket);
+            }
+            bucket.items.push(item.unitCoords);
+          } else {
+            let list = settled.get(color);
+            if (!list) {
+              list = [];
+              settled.set(color, list);
+            }
+            list.push(item.unitCoords);
+          }
+        };
+
+        if (zoom <= 4) {
+          const list = surchargeGigaHexes.length > 0 ? surchargeGigaHexes : (surchargeMegaHexes.length > 0 ? surchargeMegaHexes : surchargeMacroHexes);
+          for (let i = 0; i < list.length; i++) addHex(list[i], list[i].color);
+        } else if (zoom === 5) {
+          for (let i = 0; i < surchargeMacroHexes.length; i++) addHex(surchargeMacroHexes[i], surchargeMacroHexes[i].color);
+        } else {
+          for (const cell of indexedCells.values()) {
+            const fillColor = cell.fillColor || (cell.fillColor = getTierColor(cell));
+            addHex(cell, fillColor);
+          }
+        }
+
+        // Render borderless settled hexes in <=5 batched GPU fills
+        ctx.globalAlpha = baseAlpha * modeProgress;
+        for (const [color, coordsList] of settled.entries()) {
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          for (let i = 0; i < coordsList.length; i++) {
+            traceUnitHex(ctx, coordsList[i], scale, ox, oy);
+          }
+          ctx.fill();
+        }
+
+        // Render newly loaded fading-in batches
+        for (const bucket of fading.values()) {
+          ctx.globalAlpha = baseAlpha * modeProgress * bucket.step;
+          ctx.fillStyle = bucket.color;
+          ctx.beginPath();
+          for (let i = 0; i < bucket.items.length; i++) {
+            traceUnitHex(ctx, bucket.items[i], scale, ox, oy);
+          }
+          ctx.fill();
+        }
+
+        ctx.globalAlpha = 1;
+        if (hasActiveFade && !this._map._animatingZoom) {
+          this._fadeRaf = requestAnimationFrame(() => this._draw());
+        }
+      }
+    });
+
+    const HaloCanvasLayer = L.Renderer.extend({
+      options: { padding: 0.15 },
+
+      _initContainer: function () {
+        const canvas = this._container = document.createElement('canvas');
+        canvas.className = 'leaflet-layer starlink-hex-halo-canvas';
+        canvas.style.pointerEvents = 'none';
+        this._ctx = canvas.getContext('2d', { alpha: true });
+      },
+
+      _destroyContainer: function () {
+        delete this._ctx;
+        L.DomUtil.remove(this._container);
+        delete this._container;
+      },
+
+      _update: function () {
+        if (!this._map || (this._map._animatingZoom && this._bounds)) return;
+        L.Renderer.prototype._update.call(this);
+        const b = this._bounds;
+        const container = this._container;
+        const size = b.getSize();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        this._dpr = dpr;
+        L.DomUtil.setPosition(container, b.min);
+        const targetW = Math.max(1, Math.round(size.x * dpr));
+        const targetH = Math.max(1, Math.round(size.y * dpr));
+        if (container.width !== targetW || container.height !== targetH) {
+          container.width = targetW;
+          container.height = targetH;
+          container.style.width = size.x + 'px';
+          container.style.height = size.y + 'px';
+        }
+        this._renderZoom = this._map.getZoom();
+        this._renderPixelOrigin = this._map.getPixelOrigin();
+        this._draw();
+      },
+
+      redraw: function () {
+        if (!this._map || this._map._animatingZoom) return;
+        if (!this._bounds) {
+          this._update();
+        } else {
+          this._draw();
+        }
+      },
+
+      _draw: function () {
+        if (!this._ctx || !this._map || !this._bounds) return;
+        const ctx = this._ctx;
+        const b = this._bounds;
+        const size = b.getSize();
+        const dpr = this._dpr || 1;
+        const zoom = this._renderZoom ?? this._map.getZoom();
+
+        ctx.setTransform(dpr, 0, 0, dpr, -b.min.x * dpr, -b.min.y * dpr);
+        ctx.clearRect(b.min.x, b.min.y, size.x, size.y);
+
+        if (!hoverCursorLatLng || zoom < LOWEST_HEX_ZOOM || this._map._animatingZoom || typeof h3 === 'undefined') {
+          return;
+        }
+
+        const latLngToCell = h3.latLngToCell || h3.geoToH3;
+        const gridDisk = h3.gridDisk || h3.kRing;
+        if (typeof latLngToCell !== 'function' || typeof gridDisk !== 'function') return;
+
+        let cursorR5;
+        let ringKeys;
+        try {
+          cursorR5 = latLngToCell(hoverCursorLatLng.lat, hoverCursorLatLng.lng, 5);
+          ringKeys = gridDisk(cursorR5, 3);
+        } catch {
+          return;
+        }
+
+        const haloCells = [];
+        for (let i = 0; i < ringKeys.length; i++) {
+          const cell = indexedCells.get(ringKeys[i]);
+          if (cell && cell.unitCoords) haloCells.push(cell);
+        }
+        if (haloCells.length === 0) return;
+
+        const pixelOrigin = this._renderPixelOrigin || this._map.getPixelOrigin();
+        const scale = 256 * Math.pow(2, zoom);
+        const ox = pixelOrigin.x;
+        const oy = pixelOrigin.y;
+
+        const cursorPt = this._map.latLngToLayerPoint(hoverCursorLatLng);
+        const refCell = haloCells[0];
+        const refCenterPt = this._map.latLngToLayerPoint([refCell.centerLat, refCell.centerLng]);
+        const v0x = refCell.unitCoords[0] * scale - ox;
+        const v0y = refCell.unitCoords[1] * scale - oy;
+        const hexRadiusPx = Math.max(8, Math.hypot(v0x - refCenterPt.x, v0y - refCenterPt.y));
+        const haloRadiusPx = hexRadiusPx * 4.4;
+
+        const rgb = currentTheme === 'light' ? '15, 23, 42' : '255, 255, 255';
+        const grad = ctx.createRadialGradient(cursorPt.x, cursorPt.y, haloRadiusPx * 0.08, cursorPt.x, cursorPt.y, haloRadiusPx);
+        grad.addColorStop(0.0, `rgba(${rgb}, 0.92)`);
+        grad.addColorStop(0.38, `rgba(${rgb}, 0.56)`);
+        grad.addColorStop(0.72, `rgba(${rgb}, 0.16)`);
+        grad.addColorStop(1.0, `rgba(${rgb}, 0.0)`);
+
+        ctx.beginPath();
+        for (let i = 0; i < haloCells.length; i++) {
+          traceUnitHex(ctx, haloCells[i].unitCoords, scale, ox, oy);
+        }
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 1.9;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+
+        const hovered = indexedCells.get(cursorR5);
+        if (hovered && hovered.unitCoords) {
+          const hoverFill = hovered.fillColor || (hovered.fillColor = getTierColor(hovered));
+          ctx.beginPath();
+          traceUnitHex(ctx, hovered.unitCoords, scale, ox, oy);
+          ctx.globalAlpha = 0.22;
+          ctx.fillStyle = hoverFill;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = `rgba(${rgb}, 0.96)`;
+          ctx.lineWidth = 2.3;
+          ctx.stroke();
+        }
+      }
+    });
+
+    return {
+      base: new BaseCanvasLayer(),
+      halo: new HaloCanvasLayer()
+    };
+  }
+
+  function clearHoverHalo() {
+    hoverCursorLatLng = null;
+    if (hoveredCellKey !== null) {
+      hoveredCellKey = null;
+      if (map) map.getContainer().style.cursor = '';
+    }
+    if (sharedCellTooltip && map) map.closeTooltip(sharedCellTooltip);
+    if (hexHaloLayer) hexHaloLayer.redraw();
+  }
+
+  function updateHoverFromLatLng(latlng) {
+    if (!map || map.getZoom() < LOWEST_HEX_ZOOM || map._animatingZoom || typeof h3 === 'undefined') {
+      clearHoverHalo();
+      return;
+    }
+
+    hoverCursorLatLng = latlng;
+    const latLngToCell = h3.latLngToCell || h3.geoToH3;
+    let cellKey = null;
+    if (typeof latLngToCell === 'function') {
+      try {
+        cellKey = latLngToCell(latlng.lat, latlng.lng, 5);
+      } catch {
+        cellKey = null;
+      }
+    }
+
+    const hoveredCell = cellKey ? indexedCells.get(cellKey) : null;
+    const nextKey = hoveredCell ? cellKey : null;
+
+    if (nextKey !== hoveredCellKey) {
+      hoveredCellKey = nextKey;
+      map.getContainer().style.cursor = hoveredCell ? 'pointer' : '';
+      if (hoveredCell) {
+        const pricing = getPointPricing(hoveredCell);
+        const s = pricing.surcharge || 0;
+        const fee = pricing.total !== null ? pricing.total : 120;
+        const tipText = `${formatMoney(fee)}/mo` + (s > 0 ? ` [+$${s} Surcharge]` : '');
+        if (!sharedCellTooltip) {
+          sharedCellTooltip = L.tooltip({
+            className: 'font-mono starlink-hex-tooltip',
+            direction: 'top',
+            offset: [0, -10]
+          });
+        }
+        sharedCellTooltip.setLatLng([hoveredCell.centerLat, hoveredCell.centerLng]).setContent(tipText);
+        map.openTooltip(sharedCellTooltip);
+      } else if (sharedCellTooltip) {
+        map.closeTooltip(sharedCellTooltip);
+      }
+    }
+
+    if (hexHaloLayer) hexHaloLayer.redraw();
+  }
+
   // Init Map Canvas
   function initMap() {
-    canvasRenderer = L.canvas({ padding: 0.35 });
     map = L.map('map-view', {
       center: [39.8283, -98.5795],
       zoom: 5,
       minZoom: 3,
       maxZoom: 14,
-      zoomControl: false,
-      preferCanvas: true,
-      renderer: canvasRenderer
+      zoomControl: false
     });
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
@@ -478,7 +905,9 @@
       maxZoom: 16
     }).addTo(map);
 
-    markersLayer = L.layerGroup().addTo(map);
+    const layers = createHexCanvasLayers();
+    hexBaseLayer = layers.base.addTo(map);
+    hexHaloLayer = layers.halo.addTo(map);
 
     function getZoomMode(z) {
       if (z <= 4) return 'outermost';
@@ -487,17 +916,14 @@
     }
 
     let lastZoomMode = getZoomMode(map.getZoom());
-    map.on('zoomstart', function () {
-      if (sharedCellTooltip && map) map.closeTooltip(sharedCellTooltip);
-    });
+    map.on('zoomstart', clearHoverHalo);
+    map.on('movestart', clearHoverHalo);
 
     map.on('zoomend', function () {
       const currentMode = getZoomMode(map.getZoom());
       if (currentMode !== lastZoomMode) {
         lastZoomMode = currentMode;
-        renderedCellBounds = null;
-        renderMarkers();
-      } else if (currentMode === 'cells' && (!renderedCellBounds || !renderedCellBounds.contains(map.getBounds()))) {
+        modeFadeStart = performance.now();
         renderMarkers();
       }
       if (currentMode === 'cells') {
@@ -508,10 +934,20 @@
     map.on('moveend', function () {
       if (map.getZoom() >= LOWEST_HEX_ZOOM) {
         ensureVisibleChunks();
-        if (!renderedCellBounds || !renderedCellBounds.contains(map.getBounds())) {
-          renderMarkers();
-        }
       }
+    });
+
+    map.on('mousemove', function (e) {
+      const ll = e.latlng;
+      if (hoverRafId) return;
+      hoverRafId = requestAnimationFrame(() => {
+        hoverRafId = 0;
+        updateHoverFromLatLng(ll);
+      });
+    });
+
+    map.on('mouseout', function () {
+      clearHoverHalo();
     });
 
     map.on('click', function (e) {
@@ -587,7 +1023,7 @@
   }
 
   // Pre-index a full object or compact tuple ([h3, lat, lng, fee, surcharge, statusCode]) once in O(1)
-  function upsertIndexedPoint(raw, detailsLoaded = false) {
+  function upsertIndexedPoint(raw, detailsLoaded = false, fadeTimestamp = 0) {
     let ptObj = null;
     let h3Id = null;
 
@@ -620,6 +1056,7 @@
     let centerLat = existingById ? existingById.centerLat : Number(ptObj.lat);
     let centerLng = existingById ? existingById.centerLng : Number(ptObj.lng);
     let boundary = existingById ? existingById.boundary : ptObj.boundary;
+    let unitCoords = existingById ? existingById.unitCoords : ptObj.unitCoords;
     let isH3 = existingById ? existingById.isH3 : false;
 
     if (!key || !boundary) {
@@ -646,6 +1083,10 @@
       }
     }
 
+    if (!unitCoords && boundary) {
+      unitCoords = toUnitMercator(boundary);
+    }
+
     const prev = indexedCells.get(key);
     if (prev) {
       const prevTime = prev.sampled_at ? new Date(prev.sampled_at).getTime() : 0;
@@ -668,6 +1109,9 @@
       centerLat,
       centerLng,
       boundary,
+      unitCoords,
+      fillColor: getTierColor(ptObj),
+      fadeStart: prev ? (prev.fadeStart || 0) : fadeTimestamp,
       isH3
     };
     indexedCells.set(key, merged);
@@ -733,12 +1177,13 @@
             return true;
           }
           const chunks = (data && data.chunks) || {};
+          const fadeAt = performance.now();
           for (const k of batch) {
             loadedRegionChunks.add(k);
             const list = chunks[k];
             if (Array.isArray(list)) {
               for (const row of list) {
-                upsertIndexedPoint(row, false);
+                upsertIndexedPoint(row, false, fadeAt);
               }
             }
           }
@@ -753,7 +1198,6 @@
 
     if (anyLoaded) {
       rebuildSurchargePointsArray();
-      renderedCellBounds = null;
       if (map && map.getZoom() >= LOWEST_HEX_ZOOM) {
         renderMarkers();
       }
@@ -806,19 +1250,19 @@
         const data = await pResp.json();
         if (Array.isArray(data) && data.length > 0) {
           const isCompact = Array.isArray(data[0]);
+          const fadeAt = performance.now();
           for (const item of data) {
-            upsertIndexedPoint(item, !isCompact);
+            upsertIndexedPoint(item, !isCompact, fadeAt);
           }
           fallbackAllPointsLoaded = true;
           rebuildSurchargePointsArray();
           if (surchargeGigaHexes.length === 0) {
-            surchargeGigaHexes = computeClientMacroHexes(surchargePoints, 2);
+            surchargeGigaHexes = attachMacroGeometryCache(computeClientMacroHexes(surchargePoints, 2), fadeAt);
           }
           if (surchargeMacroHexes.length === 0) {
-            surchargeMacroHexes = computeClientMacroHexes(surchargePoints, 4);
+            surchargeMacroHexes = attachMacroGeometryCache(computeClientMacroHexes(surchargePoints, 4), fadeAt);
           }
           updateStats();
-          renderedCellBounds = null;
           renderMarkers();
           return;
         }
@@ -840,13 +1284,15 @@
 
       if (mResp && mResp.ok) {
         const mData = await mResp.json();
+        const fadeAt = performance.now();
+        macroFadeStart = fadeAt;
         if (mData && typeof mData === 'object' && !Array.isArray(mData)) {
-          surchargeMacroHexes = mData.res4 || [];
-          surchargeMegaHexes = mData.res3 || [];
-          surchargeGigaHexes = mData.res2 || [];
+          surchargeMacroHexes = attachMacroGeometryCache(mData.res4 || [], fadeAt);
+          surchargeMegaHexes = attachMacroGeometryCache(mData.res3 || [], fadeAt);
+          surchargeGigaHexes = attachMacroGeometryCache(mData.res2 || [], fadeAt);
           if (mData.stats) macroStatsMeta = mData.stats;
         } else if (Array.isArray(mData)) {
-          surchargeMacroHexes = mData;
+          surchargeMacroHexes = attachMacroGeometryCache(mData, fadeAt);
         }
 
         if (surchargeMacroHexes.length > 0 || surchargeGigaHexes.length > 0) {
@@ -879,7 +1325,8 @@
         if (resp.ok) {
           const data = await resp.json();
           if (Array.isArray(data) && data.length > 0) {
-            for (const row of data) upsertIndexedPoint(row, true);
+            const fadeAt = performance.now();
+            for (const row of data) upsertIndexedPoint(row, true, fadeAt);
             fallbackAllPointsLoaded = true;
             rebuildSurchargePointsArray();
             updateStats();
@@ -951,114 +1398,10 @@
     setText('stat-surcharge-nodes', surchargeCount);
   }
 
-  // Render Starlink Hexagonal Cells on Leaflet Canvas with viewport culling & shared hover tooltip
+  // Trigger high-speed Canvas redraw (borderless translucent fills + smooth fade-in)
   function renderMarkers() {
-    if (sharedCellTooltip && map) map.closeTooltip(sharedCellTooltip);
-    markersLayer.clearLayers();
-
-    const zoom = map ? map.getZoom() : 5;
-
-    function renderMacroHexList(list) {
-      const strokeColor = getHexStrokeColor();
-      const strokeOpacity = currentTheme === 'light' ? 0.50 : 0.70;
-      for (const m of list) {
-        const hex = L.polygon(m.boundary, {
-          renderer: canvasRenderer,
-          color: strokeColor,
-          weight: 1.2,
-          opacity: strokeOpacity,
-          fillColor: m.color,
-          fillOpacity: 0.60,
-          interactive: false,
-          className: 'starlink-macro-hex'
-        });
-        markersLayer.addLayer(hex);
-      }
-    }
-
-    // Outermost layer: when zoomed out to view the entire US (zoom <= 4: large Resolution 2 mega hexes)
-    if (zoom <= 4) {
-      renderedCellBounds = null;
-      const list = surchargeGigaHexes.length > 0 ? surchargeGigaHexes : (surchargeMegaHexes.length > 0 ? surchargeMegaHexes : surchargeMacroHexes);
-      renderMacroHexList(list);
-      return;
-    }
-
-    // Intermediate regional layer (zoom 5: medium Resolution 4 hexes)
-    if (zoom === 5) {
-      renderedCellBounds = null;
-      renderMacroHexList(surchargeMacroHexes);
-      return;
-    }
-
-    // Zoomed in (zoom >= 6): Viewport-culled Canvas polygons using pre-indexed cells
-    const padBounds = map ? map.getBounds().pad(0.35) : null;
-    renderedCellBounds = padBounds;
-
-    const defaultStroke = getHexStrokeColor();
-    const defaultStrokeOpacity = currentTheme === 'light' ? 0.65 : 0.90;
-
-    for (const cell of indexedCells.values()) {
-      if (padBounds && !padBounds.contains([cell.centerLat, cell.centerLng])) {
-        continue;
-      }
-
-      const pricing = getPointPricing(cell);
-      const s = pricing.surcharge || 0;
-      const fee = pricing.total !== null ? pricing.total : 120;
-      const color = getTierColor(cell);
-
-      const hexCoords = cell.boundary || getHexagonLatLngs(cell.centerLat, cell.centerLng, 11.35);
-      const hex = L.polygon(hexCoords, {
-        renderer: canvasRenderer,
-        color: defaultStroke,
-        weight: 1.8,
-        opacity: defaultStrokeOpacity,
-        fillColor: color,
-        fillOpacity: 0.85,
-        className: 'starlink-cell-hex'
-      });
-
-      const tipText = `${formatMoney(fee)}/mo` + (s > 0 ? ` [+$${s} Surcharge]` : '');
-
-      hex.on('mouseover', function () {
-        this.setStyle({
-          weight: 2.8,
-          color: getHexStrokeColor(),
-          opacity: 1.0,
-          fillOpacity: 0.98
-        });
-        if (!sharedCellTooltip) {
-          sharedCellTooltip = L.tooltip({
-            className: 'font-mono starlink-hex-tooltip',
-            direction: 'top',
-            offset: [0, -10]
-          });
-        }
-        sharedCellTooltip.setLatLng([cell.centerLat, cell.centerLng]).setContent(tipText);
-        map.openTooltip(sharedCellTooltip);
-      });
-
-      hex.on('mouseout', function () {
-        this.setStyle({
-          weight: 1.8,
-          color: getHexStrokeColor(),
-          opacity: currentTheme === 'light' ? 0.65 : 0.90,
-          fillOpacity: 0.85
-        });
-        if (sharedCellTooltip && map) {
-          map.closeTooltip(sharedCellTooltip);
-        }
-      });
-
-      hex.on('click', function (e) {
-        L.DomEvent.stopPropagation(e);
-        ensureLowestHexZoom(cell.centerLat, cell.centerLng);
-        inspectAndHydrateCell(cell);
-      });
-
-      markersLayer.addLayer(hex);
-    }
+    if (hexBaseLayer) hexBaseLayer.redraw();
+    if (hexHaloLayer) hexHaloLayer.redraw();
   }
 
   function ensureLowestHexZoom(lat, lng) {
@@ -1105,7 +1448,6 @@
       if (reqSeq !== selectionRequestSeq) return;
       if (existingInCell) {
         rebuildSurchargePointsArray();
-        renderedCellBounds = null;
         renderMarkers();
       }
     }
@@ -1388,9 +1730,8 @@
           };
 
           // Update O(1) indexed cache & stats
-          const updatedCell = upsertIndexedPoint(updated, true);
+          const updatedCell = upsertIndexedPoint(updated, true, performance.now());
           rebuildSurchargePointsArray();
-          renderedCellBounds = null;
           updateStats();
           renderMarkers();
           displayPointDetails(updatedCell || updated, 0);
