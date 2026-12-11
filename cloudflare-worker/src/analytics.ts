@@ -127,38 +127,42 @@ export async function handleTrackAnalytics(
     return new Response(null, { status: 204, headers: corsHeaders });
   }
 
-  if (pageViewContext) {
-    const visitorHash = await computeDailyVisitorHash(day, pageViewContext.site, request, salt);
-    const visitorInsert = await db
-      .prepare(`INSERT OR IGNORE INTO analytics_daily_visitors (day, site, visitor_hash) VALUES (?, ?, ?)`)
-      .bind(day, pageViewContext.site, visitorHash)
-      .run();
+  try {
+    if (pageViewContext) {
+      const visitorHash = await computeDailyVisitorHash(day, pageViewContext.site, request, salt);
+      const visitorInsert = await db
+        .prepare(`INSERT OR IGNORE INTO analytics_daily_visitors (day, site, visitor_hash) VALUES (?, ?, ?)`)
+        .bind(day, pageViewContext.site, visitorHash)
+        .run();
 
-    if (Number(visitorInsert.meta?.changes || 0) > 0) {
-      const bump = (ev: string, m: string) =>
-        db
-          .prepare(
-            `INSERT INTO analytics_daily_counts (day, site, event, metric, count) VALUES (?, ?, ?, ?, 1) ` +
-            `ON CONFLICT(day, site, event, metric) DO UPDATE SET count = count + 1`
-          )
-          .bind(day, pageViewContext!.site, ev, m);
+      if (Number(visitorInsert.meta?.changes || 0) > 0) {
+        const bump = (ev: string, m: string) =>
+          db
+            .prepare(
+              `INSERT INTO analytics_daily_counts (day, site, event, metric, count) VALUES (?, ?, ?, ?, 1) ` +
+              `ON CONFLICT(day, site, event, metric) DO UPDATE SET count = count + 1`
+            )
+            .bind(day, pageViewContext!.site, ev, m);
 
-      stmts.push(bump('unique_visitor', pageViewContext.device));
-      stmts.push(bump('country', pageViewContext.country));
-      if (pageViewContext.refHost !== 'internal') {
-        stmts.push(bump('referrer', pageViewContext.refHost));
-      }
+        stmts.push(bump('unique_visitor', pageViewContext.device));
+        stmts.push(bump('country', pageViewContext.country));
+        if (pageViewContext.refHost !== 'internal') {
+          stmts.push(bump('referrer', pageViewContext.refHost));
+        }
 
-      if (visitorHash.startsWith('0')) {
-        const pruneDate = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000);
-        stmts.push(
-          db.prepare(`DELETE FROM analytics_daily_visitors WHERE day < ?`).bind(utcDayString(pruneDate))
-        );
+        if (visitorHash.startsWith('0')) {
+          const pruneDate = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000);
+          stmts.push(
+            db.prepare(`DELETE FROM analytics_daily_visitors WHERE day < ?`).bind(utcDayString(pruneDate))
+          );
+        }
       }
     }
-  }
 
-  await db.batch(stmts);
+    await db.batch(stmts);
+  } catch (err) {
+    console.warn('Analytics D1 write skipped:', err);
+  }
   return new Response(null, { status: 204, headers: corsHeaders });
 }
 

@@ -89,7 +89,9 @@
   const DEG2RAD = Math.PI / 180;
   const FOUR_PI = 4 * Math.PI;
   const LIVE_CHECK_MAINTENANCE = true;
-  const CLIENT_VERSION = '2.20.0';
+  const CLIENT_VERSION = '2.21.0';
+  const CHUNK_BATCH_SIZE = 10;
+  const CHUNK_MAX_CONCURRENCY = 2;
   let lastTouchInteractionAt = 0;
   let isMobileDetailsExpanded = false;
 
@@ -1267,6 +1269,11 @@
     surchargePoints = Array.from(indexedCells.values());
   }
 
+  function normalizeLongitude(lng) {
+    if (!Number.isFinite(lng)) return lng;
+    return ((((lng + 180) % 360) + 360) % 360) - 180;
+  }
+
   function getVisibleRes2Keys(bounds) {
     if (!bounds || typeof h3 === 'undefined') return [];
     const latLngToCell = h3.latLngToCell || h3.geoToH3;
@@ -1275,7 +1282,7 @@
     const keys = new Set();
     try {
       const center = bounds.getCenter();
-      const centerLng = center.lng < -180 ? center.lng + 360 : center.lng;
+      const centerLng = normalizeLongitude(center.lng);
       const centerR2 = latLngToCell(center.lat, centerLng, 2);
       if (typeof h3.gridDisk === 'function') {
         for (const k of h3.gridDisk(centerR2, 1)) keys.add(k);
@@ -1284,10 +1291,12 @@
       }
     } catch (err) {}
 
-    // Sample clipped regions separately (CONUS + Alaska including West Aleutians)
+    // Sample clipped regions separately (CONUS, Hawaii, Alaska across antimeridian)
     const regions = [
-      { minLat: 22.0, maxLat: 51.0, minLng: -128.0, maxLng: -65.0 },
-      { minLat: 50.5, maxLat: 73.0, minLng: -188.0, maxLng: -128.5 }
+      { minLat: 22.0, maxLat: 51.0, minLng: -128.0, maxLng: -64.5 },
+      { minLat: 18.0, maxLat: 23.0, minLng: -161.5, maxLng: -154.0 },
+      { minLat: 50.5, maxLat: 73.0, minLng: -188.0, maxLng: -128.5 },
+      { minLat: 50.5, maxLat: 73.0, minLng: 170.0, maxLng: 190.0 }
     ];
     const bSouth = bounds.getSouth() - 2.0;
     const bNorth = bounds.getNorth() + 2.0;
@@ -1301,13 +1310,16 @@
       const e = Math.min(reg.maxLng, bEast);
       if (s > n || w > e) continue;
 
-      for (let lat = s; lat <= n; lat += 1.15) {
-        for (let lng = w; lng <= e; lng += 1.4) {
-          const normLng = lng < -180 ? lng + 360 : lng;
+      for (let lat = s; ; ) {
+        for (let lng = w; ; ) {
           try {
-            keys.add(latLngToCell(lat, normLng, 2));
+            keys.add(latLngToCell(lat, normalizeLongitude(lng), 2));
           } catch (err) {}
+          if (lng >= e) break;
+          lng = Math.min(e, lng + 1.4);
         }
+        if (lat >= n) break;
+        lat = Math.min(n, lat + 1.15);
       }
     }
     return Array.from(keys);
@@ -1320,15 +1332,12 @@
     const origin = getWorkerOrigin();
     let anyLoaded = false;
 
-    for (let i = 0; i < missing.length; i += 32) {
-      const batch = missing.slice(i, i + 32);
-      batch.forEach(k => inFlightRegionChunks.add(k));
+    const ingestChunkBatch = async (batch) => {
       try {
         const resp = await fetch(`${origin}/api/chunks?keys=${encodeURIComponent(batch.join(','))}`);
         if (resp.ok) {
           const data = await resp.json();
           if (data && data.fallbackRequired) {
-            batch.forEach(k => inFlightRegionChunks.delete(k));
             if (!fallbackAllPointsLoaded) {
               await loadAllPointsFallback();
             }
@@ -1336,30 +1345,70 @@
           }
           const chunks = (data && data.chunks) || {};
           const fadeAt = performance.now();
+          let batchAddedRows = false;
           for (const k of batch) {
+            if (!Object.prototype.hasOwnProperty.call(chunks, k)) continue;
             loadedRegionChunks.add(k);
             const list = chunks[k];
-            if (Array.isArray(list)) {
+            if (Array.isArray(list) && list.length > 0) {
               for (const row of list) {
                 upsertIndexedPoint(row, false, fadeAt);
               }
+              batchAddedRows = true;
             }
           }
-          anyLoaded = true;
+          if (batchAddedRows) {
+            rebuildSurchargePointsArray();
+            if (map && map.getZoom() >= LOWEST_HEX_ZOOM) {
+              renderMarkers();
+            }
+            return true;
+          }
+          return false;
         }
       } catch (err) {
-        console.warn('Regional chunk fetch failed:', err);
-      } finally {
-        batch.forEach(k => inFlightRegionChunks.delete(k));
+        if (batch.length === 1) {
+          console.warn('Regional chunk fetch failed:', batch[0], err);
+        }
       }
+
+      if (batch.length > 1) {
+        const mid = Math.ceil(batch.length / 2);
+        const [leftOk, rightOk] = await Promise.all([
+          ingestChunkBatch(batch.slice(0, mid)),
+          ingestChunkBatch(batch.slice(mid))
+        ]);
+        return leftOk || rightOk;
+      }
+      return false;
+    };
+
+    const batches = [];
+    for (let i = 0; i < missing.length; i += CHUNK_BATCH_SIZE) {
+      const batch = missing.slice(i, i + CHUNK_BATCH_SIZE);
+      batch.forEach(k => inFlightRegionChunks.add(k));
+      batches.push(batch);
     }
 
-    if (anyLoaded) {
-      rebuildSurchargePointsArray();
-      if (map && map.getZoom() >= LOWEST_HEX_ZOOM) {
-        renderMarkers();
-      }
+    let cursor = 0;
+    const workerCount = Math.min(CHUNK_MAX_CONCURRENCY, batches.length);
+    const workers = [];
+    for (let w = 0; w < workerCount; w++) {
+      workers.push((async () => {
+        while (cursor < batches.length) {
+          const batch = batches[cursor++];
+          try {
+            if (await ingestChunkBatch(batch)) {
+              anyLoaded = true;
+            }
+          } finally {
+            batch.forEach(k => inFlightRegionChunks.delete(k));
+          }
+        }
+      })());
     }
+    await Promise.all(workers);
+
     return anyLoaded;
   }
 

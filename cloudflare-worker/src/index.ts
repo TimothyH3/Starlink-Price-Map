@@ -33,7 +33,7 @@ import {
   renderAnalyticsDashboardHtml
 } from './analytics';
 
-export const CLIENT_VERSION = '2.20.0';
+export const CLIENT_VERSION = '2.21.0';
 export const LIVE_CHECK_MAINTENANCE = true;
 
 export interface Env {
@@ -702,7 +702,7 @@ export default {
       );
     }
 
-    // Regional H3 Res 2 chunking endpoint for on-demand viewport streaming at zoom >= 6
+    // Regional H3 Res 2 chunking endpoint for on-demand viewport streaming at zoom >= 7
     if (pathname === '/chunks' || pathname === '/api/chunks') {
       if (!env.DB) {
         return new Response(
@@ -710,19 +710,30 @@ export default {
           { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
-      const rawKeys = (url.searchParams.get('keys') || '')
-        .split(',')
-        .map(s => s.trim())
-        .filter(Boolean);
-      const jsonStr = await getRegionalChunksJson(env.DB, rawKeys);
-      return new Response(jsonStr, {
-        status: 200,
-        headers: {
-          ...corsHeaders,
-          'Content-Type': 'application/json',
-          'Cache-Control': 'public, max-age=60, s-maxage=300'
-        }
-      });
+      try {
+        const rawKeys = (url.searchParams.get('keys') || '')
+          .split(',')
+          .map(s => s.trim())
+          .filter(Boolean);
+        const jsonStr = await getRegionalChunksJson(env.DB, rawKeys, {
+          ctx,
+          bestEffortCacheWrite: true
+        });
+        return new Response(jsonStr, {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            'Content-Type': 'application/json',
+            'Cache-Control': 'public, max-age=60, s-maxage=300'
+          }
+        });
+      } catch (err) {
+        console.error('Regional chunks read error:', err);
+        return new Response(
+          JSON.stringify({ error: 'Failed to load regional chunks' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
     }
 
     // On-demand single hex metadata lookup (D1 indexed PK read -> PostGIS fallback)
@@ -758,7 +769,11 @@ export default {
           const nearestH3 = computeH3Hierarchy(nearest.lat, nearest.lng)?.r5 || null;
           if (!targetH3 || nearestH3 === targetH3) {
             if (env.DB) {
-              ctx.waitUntil(upsertEdgePoints(env.DB, [nearest], { markDirty: true }));
+              ctx.waitUntil(
+                upsertEdgePoints(env.DB, [nearest], { markDirty: true }).catch(err =>
+                  console.warn('D1 point-details write skipped:', err)
+                )
+              );
             }
             return new Response(
               JSON.stringify({ found: true, ...nearest, h3Index: nearestH3 }),

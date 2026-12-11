@@ -259,11 +259,37 @@ function serializeCompactChunk(rows: Array<{
   return JSON.stringify(compact);
 }
 
+export interface RegionalChunksOptions {
+  ctx?: ExecutionContext;
+  bestEffortCacheWrite?: boolean;
+}
+
+async function persistChunkCacheWrites(
+  db: D1Database,
+  writeStmts: D1PreparedStatement[],
+  bestEffort: boolean
+): Promise<void> {
+  if (writeStmts.length === 0) return;
+  try {
+    for (let i = 0; i < writeStmts.length; i += 40) {
+      await db.batch(writeStmts.slice(i, i + 40));
+    }
+  } catch (err) {
+    if (!bestEffort) throw err;
+    console.warn('D1 chunk cache writeback skipped:', err);
+  }
+}
+
 /**
  * Fetches requested H3 Res 2 regional chunks (`[h3, lat, lng, fee, surcharge, statusCode][]`),
  * compiling and caching any missing or dirty chunks in D1 on demand.
  */
-export async function getRegionalChunksJson(db: D1Database, rawKeys: string[]): Promise<string> {
+export async function getRegionalChunksJson(
+  db: D1Database,
+  rawKeys: string[],
+  options: RegionalChunksOptions = {}
+): Promise<string> {
+  const bestEffort = options.bestEffortCacheWrite !== false;
   const keys: string[] = [];
   const seen = new Set<string>();
   for (const k of rawKeys) {
@@ -342,8 +368,12 @@ export async function getRegionalChunksJson(db: D1Database, rawKeys: string[]): 
       );
     }
 
-    for (let i = 0; i < writeStmts.length; i += 40) {
-      await db.batch(writeStmts.slice(i, i + 40));
+    if (writeStmts.length > 0) {
+      if (options.ctx) {
+        options.ctx.waitUntil(persistChunkCacheWrites(db, writeStmts, bestEffort));
+      } else {
+        await persistChunkCacheWrites(db, writeStmts, bestEffort);
+      }
     }
   }
 
@@ -362,7 +392,8 @@ export async function getRegionalChunksJson(db: D1Database, rawKeys: string[]): 
  */
 export async function seedMissingMacroGeometry(
   db: D1Database,
-  limit: number = 450
+  limit: number = 450,
+  bestEffortWrite: boolean = false
 ): Promise<{ inserted: number; remainingEstimate: number }> {
   const missingR4 = await db
     .prepare(
@@ -410,8 +441,14 @@ export async function seedMissingMacroGeometry(
     );
   }
 
-  for (let i = 0; i < stmts.length; i += 40) {
-    await db.batch(stmts.slice(i, i + 40));
+  try {
+    for (let i = 0; i < stmts.length; i += 40) {
+      await db.batch(stmts.slice(i, i + 40));
+    }
+  } catch (err) {
+    if (!bestEffortWrite) throw err;
+    console.warn('D1 macro geometry seed writeback skipped:', err);
+    return { inserted: 0, remainingEstimate: targets.length };
   }
 
   return {
@@ -420,11 +457,17 @@ export async function seedMissingMacroGeometry(
   };
 }
 
-/**
- * Rebuilds Res 4, Res 3, and Res 2 precalculated macro hexes + summary stats from a SINGLE
- * D1 aggregation scan, interpolating cached boundaries so serialization uses minimal Worker CPU.
- */
-export async function rebuildMacroSnapshots(db: D1Database): Promise<EdgeStatsMeta> {
+interface MacroSnapshotBundle {
+  statsMeta: EdgeStatsMeta;
+  res4Json: string;
+  res3Json: string;
+  res2Json: string;
+}
+
+async function buildMacroSnapshotBundle(
+  db: D1Database,
+  bestEffortWrite: boolean
+): Promise<MacroSnapshotBundle> {
   const aggRes = await db
     .prepare(
       `SELECT e.r4 AS h3_idx, MIN(e.r3) AS r3, MIN(e.r2) AS r2, ` +
@@ -579,11 +622,25 @@ export async function rebuildMacroSnapshots(db: D1Database): Promise<EdgeStatsMe
       .bind(JSON.stringify(statsMeta), nowIso)
   ];
 
-  for (let i = 0; i < writes.length; i += 40) {
-    await db.batch(writes.slice(i, i + 40));
+  try {
+    for (let i = 0; i < writes.length; i += 40) {
+      await db.batch(writes.slice(i, i + 40));
+    }
+  } catch (err) {
+    if (!bestEffortWrite) throw err;
+    console.warn('D1 macro snapshot writeback skipped:', err);
   }
 
-  return statsMeta;
+  return { statsMeta, res4Json, res3Json, res2Json };
+}
+
+/**
+ * Rebuilds Res 4, Res 3, and Res 2 precalculated macro hexes + summary stats from a SINGLE
+ * D1 aggregation scan, interpolating cached boundaries so serialization uses minimal Worker CPU.
+ */
+export async function rebuildMacroSnapshots(db: D1Database): Promise<EdgeStatsMeta> {
+  const bundle = await buildMacroSnapshotBundle(db, false);
+  return bundle.statsMeta;
 }
 
 /**
@@ -619,15 +676,20 @@ export async function getMacroHexesRawJson(
     if (!cntRow || Number(cntRow.cnt) === 0) {
       return null;
     }
-    await seedMissingMacroGeometry(db, 450);
-    await rebuildMacroSnapshots(db);
-    return getMacroHexesRawJson(db, resParam, undefined, false);
+    await seedMissingMacroGeometry(db, 450, true);
+    const rebuilt = await buildMacroSnapshotBundle(db, true);
+    if (resParam === '4') return rebuilt.res4Json;
+    if (resParam === '3') return rebuilt.res3Json;
+    if (resParam === '2') return rebuilt.res2Json;
+    return `{"res4":${rebuilt.res4Json},"res3":${rebuilt.res3Json},"res2":${rebuilt.res2Json},"stats":${JSON.stringify(rebuilt.statsMeta)}}`;
   }
 
   const isDirty = m2.dirty === 1 || m3.dirty === 1 || m4.dirty === 1;
   const ageMs = Date.now() - Date.parse(m4.updated_at || '1970-01-01T00:00:00Z');
   if (ctx && isDirty && ageMs > 15 * 60 * 1000) {
-    ctx.waitUntil(rebuildMacroSnapshots(db));
+    ctx.waitUntil(
+      buildMacroSnapshotBundle(db, true).catch(err => console.warn('Background macro rebuild skipped:', err))
+    );
   }
 
   if (resParam === '4') return m4.payload;
@@ -714,7 +776,7 @@ export async function warmRegionChunkCache(
     return { built: 0, nextOffset: null, totalRegions: 0 };
   }
 
-  await getRegionalChunksJson(db, keys);
+  await getRegionalChunksJson(db, keys, { bestEffortCacheWrite: false });
 
   const countRes = await db.prepare(`SELECT COUNT(DISTINCT r2) AS total FROM edge_points`).first<{ total: number }>();
   const totalRegions = Number(countRes?.total || keys.length);
