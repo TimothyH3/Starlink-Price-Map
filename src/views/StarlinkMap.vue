@@ -158,7 +158,7 @@
       </div>
 
       <!-- Telemetry Drawer / Sidebar -->
-      <aside class="telemetry-sidebar font-sans" :class="{ collapsed: isSidebarCollapsed, 'has-selection': !!(inspectedLocation || liveQueryError) }">
+      <aside class="telemetry-sidebar font-sans" :class="{ collapsed: isSidebarCollapsed, 'has-selection': !!(inspectedLocation || liveQueryError), 'details-expanded': isMobileDetailsExpanded }">
         <div class="sidebar-sheet-handle" aria-hidden="true"><span></span></div>
         <div class="sidebar-section">
           <div class="sidebar-heading-row">
@@ -319,6 +319,9 @@
             <p class="empty-text">Click anywhere on the map or search an address to inspect local Starlink monthly service rates and congestion fees.</p>
           </div>
         </div>
+        <footer class="sidebar-disclaimer font-sans">
+          Not associated with Starlink or SpaceX. Prices cannot be guaranteed and information may be flawed or outdated.
+        </footer>
       </aside>
     </main>
   </div>
@@ -418,7 +421,7 @@ const MODE_FADE_MS = 220;
 const DEG2RAD = Math.PI / 180;
 const FOUR_PI = 4 * Math.PI;
 const LIVE_CHECK_MAINTENANCE = true;
-const CLIENT_VERSION = '2.19.0';
+const CLIENT_VERSION = '2.20.0';
 const STATUS_FROM_CODE = ['discounted', 'standard', 'congested', 'high_demand', 'sold_out'] as const;
 let lastTouchInteractionAt = 0;
 
@@ -2863,6 +2866,16 @@ onBeforeUnmount(() => {
   display: none;
 }
 
+.sidebar-disclaimer {
+  margin-top: auto;
+  padding: 12px 22px 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.68rem;
+  line-height: 1.45;
+  color: #737373;
+  opacity: 0.85;
+}
+
 /* Inspector Card */
 .inspector-card {
   background: rgba(255, 255, 255, 0.03);
@@ -3403,6 +3416,10 @@ onBeforeUnmount(() => {
   border-left-color: rgba(0, 0, 0, 0.13);
   box-shadow: -16px 0 40px rgba(0, 0, 0, 0.1);
 }
+.starlink-map-container[data-theme="light"] .sidebar-disclaimer {
+  border-top-color: rgba(0, 0, 0, 0.08);
+  color: #64748b;
+}
 .starlink-map-container[data-theme="light"] .mobile-sheet-close {
   background: rgba(0, 0, 0, 0.05);
   border-color: rgba(0, 0, 0, 0.14);
@@ -3832,6 +3849,14 @@ onBeforeUnmount(() => {
   }
   .live-check-btn {
     min-height: 42px;
+  }
+  .telemetry-sidebar.has-selection:not(.details-expanded) .sidebar-disclaimer {
+    display: none;
+  }
+  .sidebar-disclaimer {
+    margin-top: 0;
+    padding: 10px 16px 14px;
+    font-size: 0.66rem;
   }
 }
 </style>

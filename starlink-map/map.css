@@ -766,6 +766,16 @@ textarea,
   display: none;
 }
 
+.sidebar-disclaimer {
+  margin-top: auto;
+  padding: 12px 20px 14px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.68rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+  opacity: 0.8;
+}
+
 /* Inspector Card */
 .pin-card {
   background: var(--bg-card);
@@ -1717,5 +1727,15 @@ textarea,
   .starlink-verify-link,
   .live-check-btn {
     min-height: 42px;
+  }
+
+  .telemetry-sidebar.has-selection:not(.details-expanded) .sidebar-disclaimer {
+    display: none;
+  }
+
+  .sidebar-disclaimer {
+    margin-top: 0;
+    padding: 10px 16px 14px;
+    font-size: 0.66rem;
   }
 }

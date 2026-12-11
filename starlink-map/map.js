@@ -89,7 +89,7 @@
   const DEG2RAD = Math.PI / 180;
   const FOUR_PI = 4 * Math.PI;
   const LIVE_CHECK_MAINTENANCE = true;
-  const CLIENT_VERSION = '2.19.0';
+  const CLIENT_VERSION = '2.20.0';
   let lastTouchInteractionAt = 0;
   let isMobileDetailsExpanded = false;
 
@@ -1673,6 +1673,7 @@
     const sidebarToggle = document.getElementById('btn-toggle-sidebar');
     if (sidebar && !sidebar.classList.contains('collapsed')) {
       sidebar.classList.add('collapsed');
+      sidebar.classList.remove('details-expanded');
       isMobileDetailsExpanded = false;
       if (sidebarToggle) {
         const label = sidebarToggle.querySelector('span');
@@ -1695,6 +1696,10 @@
     }
 
     const detailsToggle = card.querySelector('.mobile-details-toggle');
+    const sidebarEl = document.getElementById('telemetry-sidebar');
+    if (sidebarEl) {
+      sidebarEl.classList.toggle('details-expanded', !!expanded);
+    }
     if (detailsToggle) {
       const label = detailsToggle.querySelector('.mobile-details-label');
       card.classList.toggle('details-expanded', expanded);
@@ -1704,14 +1709,16 @@
       detailsToggle.addEventListener('click', function () {
         isMobileDetailsExpanded = !card.classList.contains('details-expanded');
         card.classList.toggle('details-expanded', isMobileDetailsExpanded);
+        if (sidebarEl) {
+          sidebarEl.classList.toggle('details-expanded', isMobileDetailsExpanded);
+        }
         this.setAttribute('aria-expanded', isMobileDetailsExpanded ? 'true' : 'false');
         if (label) label.textContent = isMobileDetailsExpanded ? 'HIDE DETAILS' : 'DETAILS';
         if (isMobileDetailsExpanded) {
           trackMapEvent('mobile_details_expand', 'expanded');
         }
-        const sidebar = document.getElementById('telemetry-sidebar');
-        if (sidebar && isMobileDetailsExpanded) {
-          sidebar.scrollTop = 0;
+        if (sidebarEl && isMobileDetailsExpanded) {
+          sidebarEl.scrollTop = 0;
         }
       });
     }
