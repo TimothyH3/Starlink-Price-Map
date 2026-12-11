@@ -7,5 +7,10 @@ compatibility_flags = ["nodejs_compat"]
 SUPABASE_URL = "https://lbwwynyvpvecgclvyqrv.supabase.co"
 ALLOWED_ORIGINS = "*"
 
+[[d1_databases]]
+binding = "DB"
+database_name = "starlink-map-cache"
+database_id = "77af90b3-a614-4220-95ea-b3a1f317536f"
+
 [triggers]
 crons = ["*/10 * * * *"]

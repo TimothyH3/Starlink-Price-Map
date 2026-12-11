@@ -228,7 +228,7 @@
               </div>
               <div class="detail-row">
                 <span class="detail-label">LAST CHECKED:</span>
-                <span class="detail-value">{{ isPending(inspectedLocation) ? 'Awaiting check' : formatDate(inspectedLocation.last_checked || inspectedLocation.sampled_at) }}</span>
+                <span class="detail-value">{{ isPending(inspectedLocation) ? 'Awaiting check' : (inspectedLocation.detailsLoaded === false ? 'Loading...' : formatDate(inspectedLocation.last_checked || inspectedLocation.sampled_at)) }}</span>
               </div>
             </div>
 
@@ -289,6 +289,14 @@ interface SurchargeRecord {
   proximity_km?: number;
   isUnsampled?: boolean;
   isLiveVerified?: boolean;
+  h3Index?: string;
+  cellKey?: string;
+  centerLat?: number;
+  centerLng?: number;
+  boundary?: [number, number][];
+  isH3?: boolean;
+  adjustment_description?: string;
+  detailsLoaded?: boolean;
 }
 
 interface MacroHex {
@@ -320,7 +328,8 @@ const workerApiUrl = ref(
 const THEME_STORAGE_KEY = 'portfolio-theme-mode';
 const LOWEST_HEX_ZOOM = 6;
 const LIVE_CHECK_MAINTENANCE = true;
-const CLIENT_VERSION = '2.8.0';
+const CLIENT_VERSION = '2.9.0';
+const STATUS_FROM_CODE = ['discounted', 'standard', 'congested', 'high_demand', 'sold_out'] as const;
 
 function getWorkerOrigin(): string {
   try {
@@ -391,11 +400,22 @@ const stats = reactive({
 
 // Map Engine References
 let mapInstance: any = null;
+let canvasRenderer: any = null;
 let baseTileLayer: any = null;
 let refTileLayer: any = null;
 let markersLayerGroup: any = null;
 let activePinMarker: any = null;
 let activeSelectionHex: any = null;
+let sharedCellTooltip: any = null;
+let renderedCellBounds: any = null;
+let macroStatsMeta: { totalSamples: number; discountNodes: number; surchargesFound: number; avgMonthly: number } | null = null;
+let fallbackAllPointsLoaded = false;
+let selectionRequestSeq = 0;
+
+const indexedCells = new Map<string, SurchargeRecord>();
+const loadedRegionChunks = new Set<string>();
+const inFlightRegionChunks = new Set<string>();
+
 let rawSurchargeData: SurchargeRecord[] = [];
 let macroHexData: MacroHex[] = [];
 let megaHexData: MacroHex[] = [];
@@ -413,7 +433,7 @@ function cleanLocationName(raw?: string): string {
   let s = raw.trim();
   s = s.replace(/,\s*(United States of America|United States|USA|US)$/i, '');
   s = s.replace(/\s+\d{5}(-\d{4})?$/, '');
-  if (/coordinate|area near/i.test(s) || /^-?\d+\.\d+/.test(s)) {
+  if (/loading|coordinate|area near/i.test(s) || /^-?\d+\.\d+/.test(s)) {
     return s;
   }
   const parts = s.split(',').map(p => p.trim()).filter(Boolean);
@@ -580,101 +600,7 @@ function getHexagonLatLngs(centerLat: number, centerLng: number, radiusKm: numbe
 }
 
 function ensureSvgGradients() {
-  let svg = document.querySelector('.leaflet-pane.leaflet-overlay-pane svg');
-  if (!svg && mapInstance) {
-    const dummy = L.circle([0, 0], { radius: 1 }).addTo(mapInstance);
-    dummy.remove();
-    svg = document.querySelector('.leaflet-pane.leaflet-overlay-pane svg');
-  }
-  if (!svg || svg.querySelector('#hex-aura-congested')) return;
-
-  const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
-  defs.innerHTML = `
-    <!-- Standard cell auras (zoomed in): high visibility, bold center, smooth fade -->
-    <radialGradient id="hex-aura-congested" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#f97316" stop-opacity="0.88" />
-      <stop offset="22%" stop-color="#f97316" stop-opacity="0.84" />
-      <stop offset="45%" stop-color="#f97316" stop-opacity="0.62" />
-      <stop offset="70%" stop-color="#f97316" stop-opacity="0.32" />
-      <stop offset="88%" stop-color="#f97316" stop-opacity="0.10" />
-      <stop offset="100%" stop-color="#f97316" stop-opacity="0" />
-    </radialGradient>
-    <radialGradient id="hex-aura-high_demand" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#ef4444" stop-opacity="0.88" />
-      <stop offset="22%" stop-color="#ef4444" stop-opacity="0.84" />
-      <stop offset="45%" stop-color="#ef4444" stop-opacity="0.62" />
-      <stop offset="70%" stop-color="#ef4444" stop-opacity="0.32" />
-      <stop offset="88%" stop-color="#ef4444" stop-opacity="0.10" />
-      <stop offset="100%" stop-color="#ef4444" stop-opacity="0" />
-    </radialGradient>
-    <radialGradient id="hex-aura-standard" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.88" />
-      <stop offset="22%" stop-color="#38bdf8" stop-opacity="0.84" />
-      <stop offset="45%" stop-color="#38bdf8" stop-opacity="0.62" />
-      <stop offset="70%" stop-color="#38bdf8" stop-opacity="0.32" />
-      <stop offset="88%" stop-color="#38bdf8" stop-opacity="0.10" />
-      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
-    </radialGradient>
-    <radialGradient id="hex-aura-discounted" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#10b981" stop-opacity="0.88" />
-      <stop offset="22%" stop-color="#10b981" stop-opacity="0.84" />
-      <stop offset="45%" stop-color="#10b981" stop-opacity="0.62" />
-      <stop offset="70%" stop-color="#10b981" stop-opacity="0.32" />
-      <stop offset="88%" stop-color="#10b981" stop-opacity="0.10" />
-      <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
-    </radialGradient>
-    <radialGradient id="hex-aura-sold_out" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#c084fc" stop-opacity="0.88" />
-      <stop offset="22%" stop-color="#c084fc" stop-opacity="0.84" />
-      <stop offset="45%" stop-color="#c084fc" stop-opacity="0.62" />
-      <stop offset="70%" stop-color="#c084fc" stop-opacity="0.32" />
-      <stop offset="88%" stop-color="#c084fc" stop-opacity="0.10" />
-      <stop offset="100%" stop-color="#c084fc" stop-opacity="0" />
-    </radialGradient>
-
-    <!-- Macro Blended Mesh (zoomed out): flat regional gradient map without borders -->
-    <radialGradient id="mesh-aura-congested" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#f97316" stop-opacity="0.88" />
-      <stop offset="25%" stop-color="#f97316" stop-opacity="0.80" />
-      <stop offset="50%" stop-color="#f97316" stop-opacity="0.55" />
-      <stop offset="75%" stop-color="#f97316" stop-opacity="0.25" />
-      <stop offset="90%" stop-color="#f97316" stop-opacity="0.08" />
-      <stop offset="100%" stop-color="#f97316" stop-opacity="0" />
-    </radialGradient>
-    <radialGradient id="mesh-aura-high_demand" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#ef4444" stop-opacity="0.88" />
-      <stop offset="25%" stop-color="#ef4444" stop-opacity="0.80" />
-      <stop offset="50%" stop-color="#ef4444" stop-opacity="0.55" />
-      <stop offset="75%" stop-color="#ef4444" stop-opacity="0.25" />
-      <stop offset="90%" stop-color="#ef4444" stop-opacity="0.08" />
-      <stop offset="100%" stop-color="#ef4444" stop-opacity="0" />
-    </radialGradient>
-    <radialGradient id="mesh-aura-standard" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.88" />
-      <stop offset="25%" stop-color="#38bdf8" stop-opacity="0.80" />
-      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.55" />
-      <stop offset="75%" stop-color="#38bdf8" stop-opacity="0.25" />
-      <stop offset="90%" stop-color="#38bdf8" stop-opacity="0.08" />
-      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
-    </radialGradient>
-    <radialGradient id="mesh-aura-discounted" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#10b981" stop-opacity="0.88" />
-      <stop offset="25%" stop-color="#10b981" stop-opacity="0.80" />
-      <stop offset="50%" stop-color="#10b981" stop-opacity="0.55" />
-      <stop offset="75%" stop-color="#10b981" stop-opacity="0.25" />
-      <stop offset="90%" stop-color="#10b981" stop-opacity="0.08" />
-      <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
-    </radialGradient>
-    <radialGradient id="mesh-aura-sold_out" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#c084fc" stop-opacity="0.88" />
-      <stop offset="25%" stop-color="#c084fc" stop-opacity="0.80" />
-      <stop offset="50%" stop-color="#c084fc" stop-opacity="0.55" />
-      <stop offset="75%" stop-color="#c084fc" stop-opacity="0.25" />
-      <stop offset="90%" stop-color="#c084fc" stop-opacity="0.08" />
-      <stop offset="100%" stop-color="#c084fc" stop-opacity="0" />
-    </radialGradient>
-  `;
-  svg.insertBefore(defs, svg.firstChild);
+  return false;
 }
 
 // Algorithmic regional downsampling for the high-level blended gradient map
@@ -729,6 +655,7 @@ function getAdjustmentText(rec: SurchargeRecord): string {
 
 function formatDate(dateStr?: string): string {
   if (!dateStr) return 'Awaiting check';
+  if (/^loading/i.test(dateStr)) return dateStr;
   try {
     const d = new Date(dateStr);
     if (isNaN(d.getTime())) return dateStr;
@@ -755,12 +682,15 @@ async function initMap() {
 
   if (!mapCanvas.value) return;
 
+  canvasRenderer = L.canvas({ padding: 0.35 });
   mapInstance = L.map(mapCanvas.value, {
     center: [39.8283, -98.5795],
     zoom: 5,
     minZoom: 3,
     maxZoom: 14,
-    zoomControl: false
+    zoomControl: false,
+    preferCanvas: true,
+    renderer: canvasRenderer
   });
 
   L.control.zoom({ position: 'bottomright' }).addTo(mapInstance);
@@ -778,8 +708,6 @@ async function initMap() {
 
   markersLayerGroup = L.layerGroup().addTo(mapInstance);
 
-  ensureSvgGradients();
-
   function getZoomMode(z: number): string {
     if (z <= 4) return 'outermost';
     if (z === 5) return 'regional';
@@ -787,11 +715,30 @@ async function initMap() {
   }
 
   let lastZoomMode = getZoomMode(mapInstance.getZoom());
+  mapInstance.on('zoomstart', () => {
+    if (sharedCellTooltip && mapInstance) mapInstance.closeTooltip(sharedCellTooltip);
+  });
+
   mapInstance.on('zoomend', () => {
     const currentMode = getZoomMode(mapInstance.getZoom());
     if (currentMode !== lastZoomMode) {
       lastZoomMode = currentMode;
+      renderedCellBounds = null;
       renderMarkers();
+    } else if (currentMode === 'cells' && (!renderedCellBounds || !renderedCellBounds.contains(mapInstance.getBounds()))) {
+      renderMarkers();
+    }
+    if (currentMode === 'cells') {
+      ensureVisibleChunks();
+    }
+  });
+
+  mapInstance.on('moveend', () => {
+    if (mapInstance && mapInstance.getZoom() >= LOWEST_HEX_ZOOM) {
+      ensureVisibleChunks();
+      if (!renderedCellBounds || !renderedCellBounds.contains(mapInstance.getBounds())) {
+        renderMarkers();
+      }
     }
   });
 
@@ -881,15 +828,252 @@ function computeClientMacroHexes(points: any[], targetRes: number): MacroHex[] {
   return result;
 }
 
-async function fetchSurchargeData() {
-  // 1. Primary: Load verified points and precalculated macro hexes via Cloudflare Worker edge cache
-  const pointsUrl = workerApiUrl.value.replace(/\/api\/check-fee.*$/, '/api/points').replace(/\/check-fee.*$/, '/api/points') + '?v=2.2.0';
-  const macroUrl = pointsUrl.replace(/\/api\/points.*$/, '/api/macro-hexes?v=2.2.0');
+function upsertIndexedPoint(raw: any, detailsLoaded: boolean = false): SurchargeRecord | null {
+  let ptObj: any = null;
+  let h3Id: string | null = null;
+
+  if (Array.isArray(raw)) {
+    const [h3Key, lat, lng, fee, surcharge, statusCode] = raw;
+    h3Id = h3Key;
+    const status = STATUS_FROM_CODE[statusCode] || 'standard';
+    ptObj = {
+      h3Index: h3Key,
+      lat: Number(lat),
+      lng: Number(lng),
+      total_monthly_fee: Number(fee),
+      monthly_service_fee: Number(fee),
+      surcharge_amount: Number(surcharge) || 0,
+      status,
+      location_name: 'Loading location...',
+      sampled_at: '',
+      last_checked: '',
+      detailsLoaded: false
+    };
+  } else if (raw && typeof raw === 'object') {
+    h3Id = raw.h3Index || raw.cellKey || null;
+    ptObj = { ...raw, detailsLoaded: detailsLoaded || !!raw.detailsLoaded };
+  }
+
+  if (!ptObj || !Number.isFinite(Number(ptObj.lat)) || !Number.isFinite(Number(ptObj.lng))) return null;
+
+  const existingById = h3Id ? indexedCells.get(h3Id) : null;
+  let key = h3Id;
+  let centerLat = existingById?.centerLat ?? Number(ptObj.lat);
+  let centerLng = existingById?.centerLng ?? Number(ptObj.lng);
+  let boundary = existingById?.boundary ?? ptObj.boundary;
+  let isH3 = existingById?.isH3 ?? false;
+
+  if (!key || !boundary) {
+    if (key) {
+      try {
+        const h3Lib = h3 as any;
+        const cellToBoundary = h3Lib.cellToBoundary || h3Lib.h3ToGeoBoundary;
+        const cellToLatLng = h3Lib.cellToLatLng || h3Lib.h3ToGeo;
+        if (typeof cellToBoundary === 'function') {
+          boundary = cellToBoundary(key);
+          if (typeof cellToLatLng === 'function') {
+            const c = cellToLatLng(key);
+            centerLat = c[0];
+            centerLng = c[1];
+          }
+          isH3 = true;
+        }
+      } catch {}
+    }
+    if (!boundary) {
+      const snapped = snapToHexGrid(Number(ptObj.lat), Number(ptObj.lng));
+      key = key || snapped.cellKey;
+      centerLat = snapped.centerLat;
+      centerLng = snapped.centerLng;
+      boundary = snapped.boundary;
+      isH3 = snapped.isH3;
+    }
+  }
+
+  const resolvedKey = key!;
+  const prev = indexedCells.get(resolvedKey);
+  if (prev) {
+    const prevTime = prev.sampled_at ? new Date(prev.sampled_at).getTime() : 0;
+    const nextTime = ptObj.sampled_at ? new Date(ptObj.sampled_at).getTime() : 0;
+    if (prev.detailsLoaded && !ptObj.detailsLoaded && prev.total_monthly_fee === ptObj.total_monthly_fee) {
+      return prev;
+    }
+    if (prev.isLiveVerified && !ptObj.isLiveVerified && nextTime <= prevTime) {
+      return prev;
+    }
+    if (prevTime > nextTime && nextTime > 0 && !ptObj.isLiveVerified) {
+      return prev;
+    }
+  }
+
+  const merged: SurchargeRecord = {
+    ...ptObj,
+    h3Index: resolvedKey,
+    cellKey: resolvedKey,
+    centerLat,
+    centerLng,
+    boundary,
+    isH3
+  };
+  indexedCells.set(resolvedKey, merged);
+  return merged;
+}
+
+function rebuildSurchargeArray() {
+  rawSurchargeData = Array.from(indexedCells.values());
+}
+
+function getVisibleRes2Keys(bounds: any): string[] {
+  if (!bounds) return [];
+  const h3Lib = h3 as any;
+  const latLngToCell = h3Lib.latLngToCell || h3Lib.geoToH3;
+  if (typeof latLngToCell !== 'function') return [];
+
+  const s = Math.max(22.0, bounds.getSouth() - 2.0);
+  const n = Math.min(51.0, bounds.getNorth() + 2.0);
+  const w = Math.max(-128.0, bounds.getWest() - 2.6);
+  const e = Math.min(-65.0, bounds.getEast() + 2.6);
+  if (s > n || w > e) return [];
+
+  const keys = new Set<string>();
   try {
-    const [pResp, mResp] = await Promise.all([
-      fetch(pointsUrl).catch(err => { console.warn('Worker points fetch failed:', err); return null; }),
-      fetch(macroUrl).catch(err => { console.warn('Worker macro hexes fetch failed:', err); return null; })
-    ]);
+    const center = bounds.getCenter();
+    const centerR2 = latLngToCell(center.lat, center.lng, 2);
+    if (typeof h3Lib.gridDisk === 'function') {
+      for (const k of h3Lib.gridDisk(centerR2, 1)) keys.add(k);
+    } else {
+      keys.add(centerR2);
+    }
+  } catch {}
+
+  for (let lat = s; lat <= n; lat += 1.15) {
+    for (let lng = w; lng <= e; lng += 1.4) {
+      try {
+        keys.add(latLngToCell(lat, lng, 2));
+      } catch {}
+    }
+  }
+  return Array.from(keys);
+}
+
+async function fetchRegionalChunkKeys(rawKeys: string[]): Promise<boolean> {
+  const missing = rawKeys.filter(k => k && !loadedRegionChunks.has(k) && !inFlightRegionChunks.has(k));
+  if (missing.length === 0) return false;
+
+  const origin = getWorkerOrigin();
+  let anyLoaded = false;
+
+  for (let i = 0; i < missing.length; i += 32) {
+    const batch = missing.slice(i, i + 32);
+    batch.forEach(k => inFlightRegionChunks.add(k));
+    try {
+      const resp = await fetch(`${origin}/api/chunks?keys=${encodeURIComponent(batch.join(','))}`);
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && data.fallbackRequired) {
+          batch.forEach(k => inFlightRegionChunks.delete(k));
+          if (!fallbackAllPointsLoaded) {
+            await loadAllPointsFallback();
+          }
+          return true;
+        }
+        const chunks = (data && data.chunks) || {};
+        for (const k of batch) {
+          loadedRegionChunks.add(k);
+          const list = chunks[k];
+          if (Array.isArray(list)) {
+            for (const row of list) upsertIndexedPoint(row, false);
+          }
+        }
+        anyLoaded = true;
+      }
+    } catch (err) {
+      console.warn('Regional chunk fetch failed:', err);
+    } finally {
+      batch.forEach(k => inFlightRegionChunks.delete(k));
+    }
+  }
+
+  if (anyLoaded) {
+    rebuildSurchargeArray();
+    renderedCellBounds = null;
+    if (mapInstance && mapInstance.getZoom() >= LOWEST_HEX_ZOOM) {
+      renderMarkers();
+    }
+  }
+  return anyLoaded;
+}
+
+async function ensureVisibleChunks() {
+  if (!mapInstance || fallbackAllPointsLoaded || mapInstance.getZoom() < LOWEST_HEX_ZOOM) return;
+  const keys = getVisibleRes2Keys(mapInstance.getBounds());
+  if (keys.length > 0) {
+    await fetchRegionalChunkKeys(keys);
+  }
+}
+
+async function ensureChunkForCoordinate(lat: number, lng: number) {
+  if (fallbackAllPointsLoaded) return;
+  try {
+    const h3Lib = h3 as any;
+    const latLngToCell = h3Lib.latLngToCell || h3Lib.geoToH3;
+    if (typeof latLngToCell !== 'function') return;
+    const r2 = latLngToCell(lat, lng, 2);
+    const keys = typeof h3Lib.gridDisk === 'function' ? h3Lib.gridDisk(r2, 1) : [r2];
+    await fetchRegionalChunkKeys(keys);
+  } catch {}
+}
+
+async function fetchPointDetailsFromEdge(cellKey: string, lat: number, lng: number): Promise<SurchargeRecord | null> {
+  try {
+    const origin = getWorkerOrigin();
+    const params = new URLSearchParams();
+    if (cellKey) params.set('h3', cellKey);
+    if (Number.isFinite(lat)) params.set('lat', String(lat));
+    if (Number.isFinite(lng)) params.set('lng', String(lng));
+    const resp = await fetch(`${origin}/api/point-details?${params.toString()}`);
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    if (!data || !data.found) return null;
+    return upsertIndexedPoint({ ...data, h3Index: data.h3Index || cellKey }, true);
+  } catch {
+    return null;
+  }
+}
+
+async function loadAllPointsFallback() {
+  if (fallbackAllPointsLoaded) return;
+  const origin = getWorkerOrigin();
+  try {
+    const pResp = await fetch(`${origin}/api/points?format=compact&v=${CLIENT_VERSION}`);
+    if (pResp.ok) {
+      const data = await pResp.json();
+      if (Array.isArray(data) && data.length > 0) {
+        const isCompact = Array.isArray(data[0]);
+        for (const item of data) upsertIndexedPoint(item, !isCompact);
+        fallbackAllPointsLoaded = true;
+        rebuildSurchargeArray();
+        if (gigaHexData.length === 0) gigaHexData = computeClientMacroHexes(rawSurchargeData, 2);
+        if (macroHexData.length === 0) macroHexData = computeClientMacroHexes(rawSurchargeData, 4);
+        supabaseOnline.value = true;
+        computeStats();
+        renderedCellBounds = null;
+        renderMarkers();
+      }
+    }
+  } catch (err) {
+    console.warn('Worker fallback points fetch failed:', err);
+  }
+}
+
+async function fetchSurchargeData() {
+  const origin = getWorkerOrigin();
+  const macroUrl = `${origin}/api/macro-hexes?v=${CLIENT_VERSION}`;
+  try {
+    const mResp = await fetch(macroUrl).catch(err => {
+      console.warn('Worker macro hexes fetch failed:', err);
+      return null;
+    });
 
     if (mResp && mResp.ok) {
       const mData = await mResp.json();
@@ -897,30 +1081,27 @@ async function fetchSurchargeData() {
         macroHexData = mData.res4 || [];
         megaHexData = mData.res3 || [];
         gigaHexData = mData.res2 || [];
+        if (mData.stats) macroStatsMeta = mData.stats;
       } else if (Array.isArray(mData)) {
         macroHexData = mData;
       }
-    }
 
-    if (pResp && pResp.ok) {
-      const data = await pResp.json();
-      if (Array.isArray(data) && data.length > 0) {
-        rawSurchargeData = data;
-        if (gigaHexData.length === 0) {
-          gigaHexData = computeClientMacroHexes(data, 2);
-        }
-        if (macroHexData.length === 0) {
-          macroHexData = computeClientMacroHexes(data, 4);
-        }
+      if (macroHexData.length > 0 || gigaHexData.length > 0) {
         supabaseOnline.value = true;
         computeStats();
         renderMarkers();
+        if (mapInstance && mapInstance.getZoom() >= LOWEST_HEX_ZOOM) {
+          ensureVisibleChunks();
+        }
         return;
       }
     }
   } catch (err) {
     console.warn('Worker fetch attempt failed:', err);
   }
+
+  await loadAllPointsFallback();
+  if (fallbackAllPointsLoaded) return;
 
   // 2. Secondary: Direct Supabase fetch if valid anon key configured
   if (SUPABASE_ANON_KEY && SUPABASE_ANON_KEY !== 'public-anon-key' && !SUPABASE_ANON_KEY.includes('...')) {
@@ -935,7 +1116,9 @@ async function fetchSurchargeData() {
       if (resp.ok) {
         const data = await resp.json();
         if (Array.isArray(data) && data.length > 0) {
-          rawSurchargeData = data;
+          for (const row of data) upsertIndexedPoint(row, true);
+          fallbackAllPointsLoaded = true;
+          rebuildSurchargeArray();
           supabaseOnline.value = true;
           computeStats();
           renderMarkers();
@@ -961,6 +1144,14 @@ async function fetchSurchargeData() {
 }
 
 function computeStats() {
+  if (macroStatsMeta && !fallbackAllPointsLoaded && indexedCells.size < macroStatsMeta.totalSamples) {
+    stats.totalSamples = macroStatsMeta.totalSamples;
+    stats.discountNodes = macroStatsMeta.discountNodes;
+    stats.surchargesFound = macroStatsMeta.surchargesFound;
+    stats.avgMonthly = macroStatsMeta.avgMonthly;
+    return;
+  }
+
   const total = rawSurchargeData.length;
   stats.totalSamples = total;
 
@@ -990,28 +1181,8 @@ function computeStats() {
 
 function renderMarkers() {
   if (!markersLayerGroup) return;
+  if (sharedCellTooltip && mapInstance) mapInstance.closeTooltip(sharedCellTooltip);
   markersLayerGroup.clearLayers();
-
-  // Deduplicate points by honeycomb lattice to guarantee ZERO overlapping hexes
-  const cellMap = new Map<string, any>();
-  for (const node of rawSurchargeData) {
-    const snapped = snapToHexGrid(node.lat, node.lng);
-    const key = snapped.cellKey;
-    if (!cellMap.has(key)) {
-      cellMap.set(key, { ...node, centerLat: snapped.centerLat, centerLng: snapped.centerLng, cellKey: key, boundary: snapped.boundary, isH3: snapped.isH3 });
-    } else {
-      const existing = cellMap.get(key)!;
-      const existingTime = new Date(existing.sampled_at || 0).getTime();
-      const newTime = new Date(node.sampled_at || 0).getTime();
-      if (newTime > existingTime || node.isLiveVerified) {
-        cellMap.set(key, { ...node, centerLat: snapped.centerLat, centerLng: snapped.centerLng, cellKey: key, boundary: snapped.boundary, isH3: snapped.isH3 });
-      }
-    }
-  }
-  const uniqueCells = Array.from(cellMap.values());
-
-  // Ensure SVG gradients exist
-  ensureSvgGradients();
 
   const zoom = mapInstance ? mapInstance.getZoom() : 5;
 
@@ -1024,6 +1195,7 @@ function renderMarkers() {
     const strokeOpacity = themeMode.value === 'light' ? 0.50 : 0.70;
     for (const m of list) {
       const hex = L.polygon(m.boundary, {
+        renderer: canvasRenderer,
         color: strokeColor,
         weight: 1.2,
         opacity: strokeOpacity,
@@ -1038,21 +1210,32 @@ function renderMarkers() {
 
   // Outermost layer: when zoomed out to view the entire US (zoom <= 4: Resolution 2 mega hexes)
   if (zoom <= 4) {
+    renderedCellBounds = null;
     const list = gigaHexData.length > 0 ? gigaHexData : (megaHexData.length > 0 ? megaHexData : macroHexData);
     renderMacroHexList(list);
     return;
   }
   if (zoom === 5) {
     // Intermediate regional layer (zoom 5: Res 4)
+    renderedCellBounds = null;
     renderMacroHexList(macroHexData);
     return;
   }
 
-  // Detailed Cells Mode (zoom >= 6, Zero glowing gradients):
+  // Detailed Cells Mode (zoom >= 6): Viewport-culled Canvas polygons using pre-indexed cells
+  const padBounds = mapInstance ? mapInstance.getBounds().pad(0.35) : null;
+  renderedCellBounds = padBounds;
+
   let count = 0;
   const defaultStroke = getHexStrokeColor();
   const defaultOpacity = themeMode.value === 'light' ? 0.65 : 0.90;
-  for (const cell of uniqueCells) {
+  for (const cell of indexedCells.values()) {
+    const cLat = cell.centerLat ?? cell.lat;
+    const cLng = cell.centerLng ?? cell.lng;
+    if (padBounds && !padBounds.contains([cLat, cLng])) {
+      continue;
+    }
+
     count++;
     const pricing = getPointPricing(cell);
     const s = pricing.surcharge || 0;
@@ -1060,9 +1243,9 @@ function renderMarkers() {
     const isSold = cell.status === 'sold_out';
     const color = getTierColor(cell);
 
-    // Use authentic official Starlink H3 Resolution 5 boundary polygon
-    const hexCoords = cell.boundary || getHexagonLatLngs(cell.centerLat, cell.centerLng, 11.35);
+    const hexCoords = cell.boundary || getHexagonLatLngs(cLat, cLng, 11.35);
     const hex = L.polygon(hexCoords, {
+      renderer: canvasRenderer,
       color: defaultStroke,
       weight: 1.8,
       opacity: defaultOpacity,
@@ -1084,8 +1267,6 @@ function renderMarkers() {
       tip = `${formatMoney(fee)}/mo (Green: $0–$55 Cheapest / Discount)`;
     }
 
-    hex.bindTooltip(tip, { className: 'starlink-hex-tooltip', direction: 'top', offset: [0, -10] });
-
     hex.on('mouseover', function (this: any) {
       this.setStyle({
         weight: 2.8,
@@ -1093,6 +1274,11 @@ function renderMarkers() {
         opacity: 1.0,
         fillOpacity: 0.98
       });
+      if (!sharedCellTooltip) {
+        sharedCellTooltip = L.tooltip({ className: 'starlink-hex-tooltip', direction: 'top', offset: [0, -10] });
+      }
+      sharedCellTooltip.setLatLng([cLat, cLng]).setContent(tip);
+      mapInstance.openTooltip(sharedCellTooltip);
     });
 
     hex.on('mouseout', function (this: any) {
@@ -1102,11 +1288,14 @@ function renderMarkers() {
         opacity: themeMode.value === 'light' ? 0.65 : 0.90,
         fillOpacity: 0.85
       });
+      if (sharedCellTooltip && mapInstance) {
+        mapInstance.closeTooltip(sharedCellTooltip);
+      }
     });
 
     hex.on('click', (e: any) => {
       L.DomEvent.stopPropagation(e);
-      ensureLowestHexZoom(cell.centerLat, cell.centerLng);
+      ensureLowestHexZoom(cLat, cLng);
       inspectPoint(cell);
     });
 
@@ -1156,21 +1345,34 @@ function ensureSidebarOpen() {
   }
 }
 
-function handleMapClick(lat: number, lng: number, options: { skipAutoZoom?: boolean } = {}) {
+async function handleMapClick(lat: number, lng: number, options: { skipAutoZoom?: boolean } = {}) {
   ensureSidebarOpen();
+  const reqSeq = ++selectionRequestSeq;
   const snapped = snapToHexGrid(lat, lng);
 
-  const existingNode = rawSurchargeData.find(node => {
-    const s = snapToHexGrid(node.lat, node.lng);
-    return s.cellKey === snapped.cellKey;
-  });
+  if (!options.skipAutoZoom) {
+    ensureLowestHexZoom(snapped.centerLat, snapped.centerLng);
+  }
+
+  let existingNode = indexedCells.get(snapped.cellKey) || null;
+  if (!existingNode) {
+    await ensureChunkForCoordinate(snapped.centerLat, snapped.centerLng);
+    if (reqSeq !== selectionRequestSeq) return;
+    existingNode = indexedCells.get(snapped.cellKey) || null;
+  }
+
+  if (!existingNode) {
+    existingNode = await fetchPointDetailsFromEdge(snapped.cellKey, snapped.centerLat, snapped.centerLng);
+    if (reqSeq !== selectionRequestSeq) return;
+    if (existingNode) {
+      rebuildSurchargeArray();
+      renderedCellBounds = null;
+      renderMarkers();
+    }
+  }
 
   if (existingNode) {
-    inspectedLocation.value = {
-      ...existingNode,
-      proximity_km: 0
-    };
-    dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, false, false);
+    inspectPoint(existingNode);
   } else {
     const boundaryCheck = isCellOutOfBounds(snapped);
     if (boundaryCheck.outOfBounds) {
@@ -1199,10 +1401,6 @@ function handleMapClick(lat: number, lng: number, options: { skipAutoZoom?: bool
       };
       dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, true, false);
     }
-  }
-
-  if (!options.skipAutoZoom) {
-    ensureLowestHexZoom(snapped.centerLat, snapped.centerLng);
   }
 }
 
@@ -1287,8 +1485,21 @@ function isCellOutOfBounds(snapped: { centerLat: number; centerLng: number; boun
 function inspectPoint(node: SurchargeRecord) {
   ensureSidebarOpen();
   const snapped = snapToHexGrid(node.lat, node.lng);
-  inspectedLocation.value = { ...node, proximity_km: 0 };
+  inspectedLocation.value = { ...node, cellKey: node.cellKey || snapped.cellKey, proximity_km: 0 };
   dropRadarPin(snapped.centerLat, snapped.centerLng, snapped.boundary, false, false);
+
+  if (node.detailsLoaded === false) {
+    const key = node.cellKey || snapped.cellKey;
+    fetchPointDetailsFromEdge(key, snapped.centerLat, snapped.centerLng).then(hydrated => {
+      if (
+        hydrated &&
+        inspectedLocation.value &&
+        (inspectedLocation.value.cellKey === key || inspectedLocation.value.h3Index === key)
+      ) {
+        inspectedLocation.value = { ...hydrated, cellKey: key, proximity_km: 0 };
+      }
+    });
+  }
 }
 
 function dropRadarPin(lat: number, lng: number, boundary?: any, isUnsampled?: boolean, isOutOfBounds: boolean = false) {
@@ -1380,18 +1591,10 @@ async function triggerLiveWorkerCheck(lat: number, lng: number) {
         };
         inspectedLocation.value = updatedRecord;
 
-        const snapped = snapToHexGrid(lat, lng);
-        const existingIdx = rawSurchargeData.findIndex(
-          p => {
-            const s = snapToHexGrid(p.lat, p.lng);
-            return s.cellKey === snapped.cellKey;
-          }
-        );
-        if (existingIdx >= 0) {
-          rawSurchargeData[existingIdx] = updatedRecord;
-        } else {
-          rawSurchargeData.unshift(updatedRecord);
-        }
+        const updatedCell = upsertIndexedPoint(updatedRecord, true);
+        if (updatedCell) inspectedLocation.value = { ...updatedCell, proximity_km: 0 };
+        rebuildSurchargeArray();
+        renderedCellBounds = null;
         computeStats();
         renderMarkers();
         dropRadarPin(lat, lng, undefined, false, false);
@@ -1500,6 +1703,9 @@ function clearSearch() {
 
 function flyToRegion(center: [number, number], zoom: number) {
   if (mapInstance) {
+    if (zoom >= LOWEST_HEX_ZOOM) {
+      ensureChunkForCoordinate(center[0], center[1]);
+    }
     mapInstance.flyTo(center, zoom, { duration: 1.2 });
   }
 }

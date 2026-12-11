@@ -14,14 +14,27 @@
 
 import * as h3 from 'h3-js';
 import { selectNextCronTargets, ExistingSamplePoint } from './sampler';
+import {
+  upsertEdgePoints,
+  getRegionalChunksJson,
+  getMacroHexesRawJson,
+  getEdgePointDetails,
+  readEdgeSampleIndex,
+  seedMissingMacroGeometry,
+  rebuildMacroSnapshots,
+  warmRegionChunkCache,
+  createPointsStreamResponse,
+  computeH3Hierarchy
+} from './edgeCache';
 
-export const CLIENT_VERSION = '2.8.0';
+export const CLIENT_VERSION = '2.9.0';
 export const LIVE_CHECK_MAINTENANCE = true;
 
 export interface Env {
   SUPABASE_URL: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
   ALLOWED_ORIGINS?: string;
+  DB?: D1Database;
 }
 
 export interface ServiceCostResult {
@@ -165,16 +178,21 @@ export default {
         const body = await request.json() as any;
         const records = Array.isArray(body) ? body : (body.records || [body]);
         let savedCount = 0;
+        const savedRecords: any[] = [];
         const errors: string[] = [];
         for (const rec of records) {
           if (typeof rec.lat === 'number' && typeof rec.lng === 'number') {
-            const saveRes = await saveToSupabase(env, rec, supabaseKey);
+            const saveRes = await saveToSupabase(env, rec, supabaseKey, false);
             if (saveRes.ok) {
               savedCount++;
+              savedRecords.push(rec);
             } else if (saveRes.error) {
               errors.push(saveRes.error);
             }
           }
+        }
+        if (env.DB && savedRecords.length > 0) {
+          await upsertEdgePoints(env.DB, savedRecords, { markDirty: true });
         }
         return new Response(
           JSON.stringify({
@@ -307,8 +325,100 @@ export default {
       );
     }
 
-    // Deliver all ingested nodes from Supabase to frontend
+    // D1 Edge Cache bootstrap, sync, and maintenance endpoint
+    if (pathname === '/api/sync-d1' || pathname === '/sync-d1') {
+      if (!env.DB) {
+        return new Response(
+          JSON.stringify({ error: 'D1 binding DB is not configured.' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      const action = url.searchParams.get('action') || 'status';
+      try {
+        if (action === 'sync') {
+          const startPage = Math.max(0, parseInt(url.searchParams.get('startPage') || '0', 10) || 0);
+          const pages = Math.min(20, Math.max(1, parseInt(url.searchParams.get('pages') || '6', 10) || 6));
+          const fetchRes = await fetchPaginatedSupabaseRows<any>(env, supabaseKey, '*', pages, startPage);
+          if (!fetchRes.ok) {
+            return new Response(
+              JSON.stringify({ error: fetchRes.error || 'Supabase read failed', rowsRead: fetchRes.rows.length }),
+              { status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            );
+          }
+          const upsertRes = await upsertEdgePoints(env.DB, fetchRes.rows, { markDirty: false });
+          const maybeMore = fetchRes.rows.length >= pages * 1000;
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              action: 'sync',
+              startPage,
+              pagesRequested: pages,
+              rowsRead: fetchRes.rows.length,
+              upsertedToD1: upsertRes.upserted,
+              touchedRegions: upsertRes.touchedR2.length,
+              nextPage: maybeMore ? startPage + pages : null
+            }),
+            { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+          );
+        }
+
+        if (action === 'seed-geom') {
+          const limit = Math.min(500, Math.max(50, parseInt(url.searchParams.get('limit') || '450', 10) || 450));
+          const geomRes = await seedMissingMacroGeometry(env.DB, limit);
+          return new Response(
+            JSON.stringify({ ok: true, action: 'seed-geom', ...geomRes }),
+            { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+          );
+        }
+
+        if (action === 'macros') {
+          const stats = await rebuildMacroSnapshots(env.DB);
+          return new Response(
+            JSON.stringify({ ok: true, action: 'macros', stats }),
+            { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+          );
+        }
+
+        if (action === 'chunks') {
+          const offset = Math.max(0, parseInt(url.searchParams.get('offset') || '0', 10) || 0);
+          const limit = Math.min(36, Math.max(1, parseInt(url.searchParams.get('limit') || '25', 10) || 25));
+          const warmRes = await warmRegionChunkCache(env.DB, offset, limit);
+          return new Response(
+            JSON.stringify({ ok: true, action: 'chunks', ...warmRes }),
+            { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+          );
+        }
+
+        const [ptsCnt, geomCnt, cacheCnt] = await Promise.all([
+          env.DB.prepare('SELECT COUNT(*) AS c FROM edge_points').first<{ c: number }>(),
+          env.DB.prepare('SELECT COUNT(*) AS c FROM macro_geometry').first<{ c: number }>(),
+          env.DB.prepare('SELECT COUNT(*) AS c FROM chunk_cache').first<{ c: number }>()
+        ]);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            action: 'status',
+            edge_points: Number(ptsCnt?.c || 0),
+            macro_geometry: Number(geomCnt?.c || 0),
+            chunk_cache: Number(cacheCnt?.c || 0)
+          }),
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+        );
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ error: err?.message || 'D1 sync action failed' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
+    // Deliver all ingested nodes (from D1 edge cache if populated, else Supabase)
     if (pathname === '/points' || pathname === '/api/points') {
+      const compact = url.searchParams.get('format') === 'compact';
+      if (env.DB) {
+        const streamed = await createPointsStreamResponse(env.DB, compact, corsHeaders);
+        if (streamed) return streamed;
+      }
       const points = await fetchPointsFromSupabase(env);
       return new Response(
         JSON.stringify(points),
@@ -323,10 +433,29 @@ export default {
       );
     }
 
-    // Deliver precalculated high-level Uber H3 macro hexagons (Res 4 regional, Res 3 national, Res 2 continental)
+    // Deliver precalculated high-level Uber H3 macro hexagons (D1 edge snapshot first, else compute)
     if (pathname === '/macro-hexes' || pathname === '/api/macro-hexes') {
-      const bundle = await getPrecalculatedMacroHexes(env);
       const resParam = url.searchParams.get('res');
+      if (env.DB) {
+        const rawMacroJson = await getMacroHexesRawJson(
+          env.DB,
+          resParam,
+          ctx,
+          url.searchParams.get('refresh') === '1'
+        );
+        if (rawMacroJson) {
+          return new Response(rawMacroJson, {
+            status: 200,
+            headers: {
+              ...corsHeaders,
+              'Content-Type': 'application/json',
+              'Cache-Control': 'public, max-age=60, s-maxage=300'
+            }
+          });
+        }
+      }
+
+      const bundle = await getPrecalculatedMacroHexes(env);
       let result: any = bundle;
       if (resParam === '4') result = bundle.res4;
       else if (resParam === '3') result = bundle.res3;
@@ -342,6 +471,78 @@ export default {
             'Cache-Control': 'public, max-age=30, s-maxage=60'
           }
         }
+      );
+    }
+
+    // Regional H3 Res 2 chunking endpoint for on-demand viewport streaming at zoom >= 6
+    if (pathname === '/chunks' || pathname === '/api/chunks') {
+      if (!env.DB) {
+        return new Response(
+          JSON.stringify({ format: 'tuple', chunks: {}, fallbackRequired: true }),
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      const rawKeys = (url.searchParams.get('keys') || '')
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
+      const jsonStr = await getRegionalChunksJson(env.DB, rawKeys);
+      return new Response(jsonStr, {
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          'Content-Type': 'application/json',
+          'Cache-Control': 'public, max-age=60, s-maxage=300'
+        }
+      });
+    }
+
+    // On-demand single hex metadata lookup (D1 indexed PK read -> PostGIS fallback)
+    if (pathname === '/point-details' || pathname === '/api/point-details') {
+      const h3Param = url.searchParams.get('h3');
+      const latParam = url.searchParams.get('lat');
+      const lngParam = url.searchParams.get('lng');
+      const lat = latParam ? parseFloat(latParam) : null;
+      const lng = lngParam ? parseFloat(lngParam) : null;
+
+      if (env.DB) {
+        const edgeRow = await getEdgePointDetails(env.DB, h3Param, lat, lng);
+        if (edgeRow) {
+          return new Response(
+            JSON.stringify({ found: true, ...edgeRow }),
+            {
+              status: 200,
+              headers: {
+                ...corsHeaders,
+                'Content-Type': 'application/json',
+                'Cache-Control': 'public, max-age=60, s-maxage=300'
+              }
+            }
+          );
+        }
+      }
+
+      if (lat !== null && lng !== null && Number.isFinite(lat) && Number.isFinite(lng) && env.SUPABASE_URL && supabaseKey) {
+        const starlinkVerifyUrl = `https://www.starlink.com/residential?serviceAddress=${lat.toFixed(4)},${lng.toFixed(4)}`;
+        const nearest = await queryPostGISProximity(env, lat, lng, starlinkVerifyUrl, supabaseKey);
+        const targetH3 = h3Param || computeH3Hierarchy(lat, lng)?.r5 || null;
+        if (nearest) {
+          const nearestH3 = computeH3Hierarchy(nearest.lat, nearest.lng)?.r5 || null;
+          if (!targetH3 || nearestH3 === targetH3) {
+            if (env.DB) {
+              ctx.waitUntil(upsertEdgePoints(env.DB, [nearest], { markDirty: true }));
+            }
+            return new Response(
+              JSON.stringify({ found: true, ...nearest, h3Index: nearestH3 }),
+              { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60' } }
+            );
+          }
+        }
+      }
+
+      return new Response(
+        JSON.stringify({ found: false }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
       );
     }
 
@@ -509,33 +710,43 @@ async function runScheduledSampling(env: Env): Promise<{
     return { sampled: [], saved_count: 0, db_errors: ['Supabase credentials missing'], message: 'Supabase credentials missing' };
   }
 
-  const indexRes = await fetchPaginatedSupabaseRows<ExistingSamplePoint>(
-    env,
-    supabaseKey,
-    'lat,lng,sampled_at',
-    31
-  );
+  let existingPoints: ExistingSamplePoint[] = [];
+  let subrequestsUsed = 0;
 
-  if (!indexRes.ok) {
-    const heartbeatOk = await pingSupabaseTable(env, supabaseKey);
-    const errMsg = indexRes.error || 'Failed to read existing coordinates from Supabase';
-    return {
-      sampled: [],
-      saved_count: 0,
-      db_errors: [errMsg],
-      heartbeat_ok: heartbeatOk,
-      message: `Aborted cron tick: ${errMsg}`
-    };
+  if (env.DB) {
+    existingPoints = await readEdgeSampleIndex(env.DB);
+  }
+
+  if (existingPoints.length === 0) {
+    const indexRes = await fetchPaginatedSupabaseRows<ExistingSamplePoint>(
+      env,
+      supabaseKey,
+      'lat,lng,sampled_at',
+      31
+    );
+
+    if (!indexRes.ok) {
+      const heartbeatOk = await pingSupabaseTable(env, supabaseKey);
+      const errMsg = indexRes.error || 'Failed to read existing coordinates from Supabase';
+      return {
+        sampled: [],
+        saved_count: 0,
+        db_errors: [errMsg],
+        heartbeat_ok: heartbeatOk,
+        message: `Aborted cron tick: ${errMsg}`
+      };
+    }
+    existingPoints = indexRes.rows;
+    subrequestsUsed = indexRes.fetchCount;
   }
 
   // Deterministic 10-minute tick index rotates cleanly across uncovered cells without external state
   const tickIndex = Math.floor(Date.now() / (10 * 60 * 1000));
-  const selection = selectNextCronTargets(indexRes.rows, tickIndex);
+  const selection = selectNextCronTargets(existingPoints, tickIndex);
 
   const TARGET_SAVES_PER_TICK = 2;
   const MAX_PROBES_PER_TICK = 4;
   const MAX_SUBREQUESTS_SAFE = 48; // Cloudflare Workers Free limit is 50 subrequests/invocation
-  let subrequestsUsed = indexRes.fetchCount;
 
   const results: any[] = [];
   const dbErrors: string[] = [];
@@ -592,6 +803,20 @@ async function runScheduledSampling(env: Env): Promise<{
     lastMacroCalcTime = 0;
   } else if (subrequestsUsed < MAX_SUBREQUESTS_SAFE) {
     heartbeatOk = await pingSupabaseTable(env, supabaseKey);
+  }
+
+  if (env.DB) {
+    try {
+      const macroMeta = await env.DB
+        .prepare(`SELECT dirty, updated_at FROM chunk_cache WHERE cache_key = 'macro:4'`)
+        .first<{ dirty: number; updated_at: string }>();
+      const ageMs = macroMeta?.updated_at ? Date.now() - Date.parse(macroMeta.updated_at) : Infinity;
+      if (!macroMeta || (macroMeta.dirty === 1 && ageMs >= 15 * 60 * 1000)) {
+        await rebuildMacroSnapshots(env.DB);
+      }
+    } catch (err) {
+      console.warn('[Cron Trigger] Macro snapshot refresh skipped:', err);
+    }
   }
 
   return {
@@ -944,7 +1169,8 @@ async function queryPostGISProximity(
 async function saveToSupabase(
   env: Env,
   result: ServiceCostResult,
-  apiKey: string
+  apiKey: string,
+  syncEdge: boolean = true
 ): Promise<{ ok: boolean; status?: number; error?: string }> {
   if (!env.SUPABASE_URL || !apiKey) {
     return { ok: false, error: 'Missing Supabase credentials' };
@@ -980,6 +1206,13 @@ async function saveToSupabase(
       console.warn('Supabase upsert warning:', resp.status, errText);
       return { ok: false, status: resp.status, error: `HTTP ${resp.status}: ${errText}` };
     }
+    if (syncEdge && env.DB) {
+      try {
+        await upsertEdgePoints(env.DB, [result], { markDirty: true });
+      } catch (d1Err) {
+        console.warn('D1 mirror write skipped:', d1Err);
+      }
+    }
     return { ok: true, status: resp.status };
   } catch (err: any) {
     console.error('Error saving to Supabase:', err);
@@ -1014,7 +1247,8 @@ async function fetchPaginatedSupabaseRows<T = any>(
   env: Env,
   apiKey: string,
   selectColumns: string,
-  maxPages: number
+  maxPages: number,
+  startPage: number = 0
 ): Promise<{ ok: boolean; rows: T[]; fetchCount: number; error?: string }> {
   if (!env.SUPABASE_URL || !apiKey) {
     return { ok: false, rows: [], fetchCount: 0, error: 'Missing Supabase credentials' };
@@ -1026,7 +1260,8 @@ async function fetchPaginatedSupabaseRows<T = any>(
   let fetchCount = 0;
 
   try {
-    for (let page = 0; page < maxPages; page++) {
+    for (let offsetIdx = 0; offsetIdx < maxPages; offsetIdx++) {
+      const page = startPage + offsetIdx;
       const offset = page * PAGE_SIZE;
       const url = `${baseUrl}/rest/v1/starlink_surcharges?select=${encodeURIComponent(selectColumns)}&order=sampled_at.desc&limit=${PAGE_SIZE}&offset=${offset}`;
       fetchCount++;

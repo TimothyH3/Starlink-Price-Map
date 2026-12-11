@@ -301,8 +301,8 @@ function buildSpatialIndex(rows) {
   let count = 0;
 
   for (const row of rows) {
-    const lat = Number(row.lat);
-    const lng = Number(row.lng);
+    const lat = Number(Array.isArray(row) ? row[1] : row.lat);
+    const lng = Number(Array.isArray(row) ? row[2] : row.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
     if (lat < LAT_MIN || lat >= LAT_MAX || lng < LNG_MIN || lng >= LNG_MAX) continue;
 
@@ -651,8 +651,8 @@ async function main() {
   const resolveOfflineCounty = buildOfflineCountyGeocoder(COUNTIES_TOPO_PATH);
   const state = loadState(opts.stateFile);
 
-  console.log(`Fetching existing points from ${opts.workerUrl}/api/points ...`);
-  const ptsResp = await fetch(`${opts.workerUrl}/api/points`, { signal: AbortSignal.timeout(30000) });
+  console.log(`Fetching existing points from ${opts.workerUrl}/api/points?format=compact ...`);
+  const ptsResp = await fetch(`${opts.workerUrl}/api/points?format=compact`, { signal: AbortSignal.timeout(30000) });
   if (!ptsResp.ok) {
     throw new Error(`Failed to fetch existing points: HTTP ${ptsResp.status}`);
   }
@@ -814,6 +814,11 @@ async function main() {
   }
 
   await drainPending();
+  if (!opts.dryRun && stats.savedTotal > 0) {
+    try {
+      await fetch(`${opts.workerUrl}/api/sync-d1?action=macros`, { signal: AbortSignal.timeout(15000) });
+    } catch {}
+  }
   state.stats = stats;
   saveState(opts.stateFile, state);
 
