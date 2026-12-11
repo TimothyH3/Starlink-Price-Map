@@ -593,7 +593,7 @@ async function probeStarlinkDirect(target, rateCtrl) {
   const totalMonthlyFee = Math.round((baseServiceFee + servicePriceAdjustment) * 100) / 100;
   let status = 'standard';
   if (deposit > 0) status = 'sold_out';
-  else if (totalMonthlyFee >= 170) status = 'high_demand';
+  else if (surcharge > 0) status = 'high_demand';
   else if (totalMonthlyFee >= 130) status = 'congested';
   else if (totalMonthlyFee > 55) status = 'standard';
   else status = 'discounted';

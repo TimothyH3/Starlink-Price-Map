@@ -39,9 +39,9 @@ function round4(val: number): number {
   return Math.round(val * 10000) / 10000;
 }
 
-function normalizePriceTier(avgPrice: number, allSoldOut: boolean): { tier: string; color: string } {
+function normalizePriceTier(avgPrice: number, allSoldOut: boolean, hasMajoritySurcharge: boolean = false): { tier: string; color: string } {
   if (allSoldOut) return { tier: 'sold_out', color: '#c084fc' };
-  if (avgPrice >= 170) return { tier: 'high_demand', color: '#ef4444' };
+  if (hasMajoritySurcharge) return { tier: 'high_demand', color: '#ef4444' };
   if (avgPrice >= 130) return { tier: 'congested', color: '#f97316' };
   if (avgPrice > 55) return { tier: 'standard', color: '#38bdf8' };
   return { tier: 'discounted', color: '#10b981' };
@@ -430,8 +430,8 @@ export async function rebuildMacroSnapshots(db: D1Database): Promise<EdgeStatsMe
       `SELECT e.r4 AS h3_idx, MIN(e.r3) AS r3, MIN(e.r2) AS r2, ` +
       `SUM(e.total_fee) AS sum_fee, COUNT(*) AS cnt, ` +
       `SUM(CASE WHEN e.status = 'sold_out' THEN 1 ELSE 0 END) AS sold_cnt, ` +
-      `SUM(CASE WHEN e.total_fee <= 55 AND e.status != 'sold_out' THEN 1 ELSE 0 END) AS disc_cnt, ` +
-      `SUM(CASE WHEN e.total_fee >= 170 AND e.status != 'sold_out' THEN 1 ELSE 0 END) AS high_cnt, ` +
+      `SUM(CASE WHEN e.total_fee <= 55 AND e.surcharge = 0 AND e.status != 'sold_out' THEN 1 ELSE 0 END) AS disc_cnt, ` +
+      `SUM(CASE WHEN e.surcharge > 0 AND e.status != 'sold_out' THEN 1 ELSE 0 END) AS high_cnt, ` +
       `SUM(e.lat) AS sum_lat, SUM(e.lng) AS sum_lng, g.boundary AS boundary ` +
       `FROM edge_points e LEFT JOIN macro_geometry g ON g.h3_idx = e.r4 GROUP BY e.r4`
     )
@@ -461,7 +461,7 @@ export async function rebuildMacroSnapshots(db: D1Database): Promise<EdgeStatsMe
   const newGeomInserts: D1PreparedStatement[] = [];
   const res4Items: string[] = [];
 
-  type ParentAcc = { sumFee: number; cnt: number; soldCnt: number; sumLat: number; sumLng: number };
+  type ParentAcc = { sumFee: number; cnt: number; soldCnt: number; surCnt: number; sumLat: number; sumLng: number };
   const res3Map = new Map<string, ParentAcc>();
   const res2Map = new Map<string, ParentAcc>();
 
@@ -474,9 +474,10 @@ export async function rebuildMacroSnapshots(db: D1Database): Promise<EdgeStatsMe
     const cnt = Number(row.cnt) || 0;
     if (cnt === 0) continue;
 
+    const highCnt = Number(row.high_cnt) || 0;
     totalSamples += cnt;
     discountNodes += Number(row.disc_cnt) || 0;
-    surchargesFound += Number(row.high_cnt) || 0;
+    surchargesFound += highCnt;
     totalFeeSum += Number(row.sum_fee) || 0;
 
     let bStr = row.boundary;
@@ -491,7 +492,7 @@ export async function rebuildMacroSnapshots(db: D1Database): Promise<EdgeStatsMe
 
     if (bStr) {
       const avgPrice = Math.round((row.sum_fee / cnt) * 100) / 100;
-      const { tier, color } = normalizePriceTier(avgPrice, row.sold_cnt === cnt);
+      const { tier, color } = normalizePriceTier(avgPrice, row.sold_cnt === cnt, highCnt * 2 >= cnt);
       res4Items.push(
         `{"h3Index":"${row.h3_idx}","resolution":4,"centerLat":${round4(row.sum_lat / cnt)},"centerLng":${round4(row.sum_lng / cnt)},"avgPrice":${avgPrice},"count":${cnt},"tier":"${tier}","color":"${color}","boundary":${bStr}}`
       );
@@ -503,12 +504,13 @@ export async function rebuildMacroSnapshots(db: D1Database): Promise<EdgeStatsMe
     ] as const) {
       let acc = targetMap.get(parentId);
       if (!acc) {
-        acc = { sumFee: 0, cnt: 0, soldCnt: 0, sumLat: 0, sumLng: 0 };
+        acc = { sumFee: 0, cnt: 0, soldCnt: 0, surCnt: 0, sumLat: 0, sumLng: 0 };
         targetMap.set(parentId, acc);
       }
       acc.sumFee += row.sum_fee;
       acc.cnt += cnt;
       acc.soldCnt += row.sold_cnt;
+      acc.surCnt += highCnt;
       acc.sumLat += row.sum_lat;
       acc.sumLng += row.sum_lng;
     }
@@ -528,7 +530,7 @@ export async function rebuildMacroSnapshots(db: D1Database): Promise<EdgeStatsMe
       }
       if (!bStr) continue;
       const avgPrice = Math.round((acc.sumFee / acc.cnt) * 100) / 100;
-      const { tier, color } = normalizePriceTier(avgPrice, acc.soldCnt === acc.cnt);
+      const { tier, color } = normalizePriceTier(avgPrice, acc.soldCnt === acc.cnt, acc.surCnt * 2 >= acc.cnt);
       out.push(
         `{"h3Index":"${idx}","resolution":${res},"centerLat":${round4(acc.sumLat / acc.cnt)},"centerLng":${round4(acc.sumLng / acc.cnt)},"avgPrice":${avgPrice},"count":${acc.cnt},"tier":"${tier}","color":"${color}","boundary":${bStr}}`
       );

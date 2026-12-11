@@ -33,7 +33,7 @@ import {
   renderAnalyticsDashboardHtml
 } from './analytics';
 
-export const CLIENT_VERSION = '2.17.0';
+export const CLIENT_VERSION = '2.18.0';
 export const LIVE_CHECK_MAINTENANCE = true;
 
 export interface Env {
@@ -1259,13 +1259,13 @@ async function probeStarlinkLive(
     let status: 'discounted' | 'standard' | 'congested' | 'high_demand' | 'sold_out' = 'standard';
     let tierLabel = `$${formatPrice(totalMonthlyFee)}/mo Standard Base Rate`;
 
-    // Monthly service tiers: Green: <= $55, Blue: $55-130, Orange: $130-170, Red: $170+, Purple: unavailable
+    // Service tiers: Green: <= $55, Blue: $55-130, Orange: $130+, Red: Demand Surcharge, Purple: unavailable
     if (deposit > 0) {
       status = 'sold_out';
       tierLabel = 'Unavailable (Sold Out)';
-    } else if (totalMonthlyFee >= 170) {
+    } else if (surcharge > 0) {
       status = 'high_demand';
-      tierLabel = `$${formatPrice(totalMonthlyFee)}/mo (High Demand)`;
+      tierLabel = `+$${surcharge} Demand Surcharge ($${formatPrice(totalMonthlyFee)}/mo)`;
     } else if (totalMonthlyFee >= 130) {
       status = 'congested';
       tierLabel = `$${formatPrice(totalMonthlyFee)}/mo (Congested)`;
@@ -1352,8 +1352,9 @@ async function queryPostGISProximity(
         const adjustment = nearest.service_price_adjustment ?? Math.round((totalMonthlyFee - baseService) * 100) / 100;
 
         let status = nearest.status;
-        if (!status || status === 'standard') {
-          if (surcharge > 0 || totalMonthlyFee >= 170) status = 'high_demand';
+        if (!status || status === 'standard' || status === 'congested') {
+          if (status === 'sold_out') status = 'sold_out';
+          else if (surcharge > 0) status = 'high_demand';
           else if (totalMonthlyFee >= 130) status = 'congested';
           else if (totalMonthlyFee > 55) status = 'standard';
           else status = 'discounted';
@@ -1559,8 +1560,26 @@ async function migrateSupabaseThresholds(env: Env, apiKey: string): Promise<any>
     'Prefer': 'return=representation'
   };
 
-  // 1. Update any nodes between $55 and $130 to 'standard'
-  const patchStandardUrl = `${baseUrl}/rest/v1/starlink_surcharges?total_monthly_fee=gt.55&total_monthly_fee=lt.130`;
+  // 1. Update any active demand surcharge nodes to 'high_demand'
+  const patchSurchargeUrl = `${baseUrl}/rest/v1/starlink_surcharges?surcharge_amount=gt.0&status=neq.sold_out`;
+  const surResp = await fetch(patchSurchargeUrl, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ status: 'high_demand' })
+  });
+  const surData = await surResp.json();
+
+  // 2. Update any nodes >= $130 with no surcharge to 'congested'
+  const patchCongestedUrl = `${baseUrl}/rest/v1/starlink_surcharges?total_monthly_fee=gte.130&surcharge_amount=eq.0&status=neq.sold_out`;
+  const congResp = await fetch(patchCongestedUrl, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ status: 'congested' })
+  });
+  const congData = await congResp.json();
+
+  // 3. Update any nodes between $55 and $130 (no surcharge) to 'standard'
+  const patchStandardUrl = `${baseUrl}/rest/v1/starlink_surcharges?total_monthly_fee=gt.55&total_monthly_fee=lt.130&surcharge_amount=eq.0&status=neq.sold_out`;
   const stdResp = await fetch(patchStandardUrl, {
     method: 'PATCH',
     headers,
@@ -1568,8 +1587,8 @@ async function migrateSupabaseThresholds(env: Env, apiKey: string): Promise<any>
   });
   const stdData = await stdResp.json();
 
-  // 2. Update any nodes <= $55 to 'discounted'
-  const patchDiscountUrl = `${baseUrl}/rest/v1/starlink_surcharges?total_monthly_fee=lte.55`;
+  // 4. Update any nodes <= $55 (no surcharge) to 'discounted'
+  const patchDiscountUrl = `${baseUrl}/rest/v1/starlink_surcharges?total_monthly_fee=lte.55&surcharge_amount=eq.0&status=neq.sold_out`;
   const discResp = await fetch(patchDiscountUrl, {
     method: 'PATCH',
     headers,
@@ -1578,6 +1597,8 @@ async function migrateSupabaseThresholds(env: Env, apiKey: string): Promise<any>
   const discData = await discResp.json();
 
   return {
+    updatedSurchargeCount: Array.isArray(surData) ? surData.length : surData,
+    updatedCongestedCount: Array.isArray(congData) ? congData.length : congData,
     updatedStandardCount: Array.isArray(stdData) ? stdData.length : stdData,
     updatedDiscountCount: Array.isArray(discData) ? discData.length : discData
   };
@@ -1610,7 +1631,7 @@ export async function getPrecalculatedMacroHexes(env: Env, forceRefresh: boolean
  * Calculates the average price for all cells within each parent hexagon and applies the tier color.
  */
 export function computeMacroHexes(points: any[], targetRes: number = 4): MacroHex[] {
-  const groups = new Map<string, { sum: number; count: number; soldCount: number; latSum: number; lngSum: number }>();
+  const groups = new Map<string, { sum: number; count: number; soldCount: number; surchargeCount: number; latSum: number; lngSum: number }>();
 
   for (const pt of points) {
     const lat = Number(pt.lat);
@@ -1619,6 +1640,7 @@ export function computeMacroHexes(points: any[], targetRes: number = 4): MacroHe
 
     const cost = pt.total_monthly_fee ?? pt.monthly_service_fee ?? (pt.status === 'discounted' ? 55 : pt.status === 'congested' ? 143 : 120);
     const isSold = pt.status === 'sold_out';
+    const hasSurcharge = !isSold && (Number(pt.surcharge_amount) || 0) > 0;
 
     // Parent cell in Uber H3 hierarchy (Res 4 = regional, Res 3 = national entire-US, Res 2 = continental)
     let parentCell: string | null = null;
@@ -1636,7 +1658,7 @@ export function computeMacroHexes(points: any[], targetRes: number = 4): MacroHe
     if (!parentCell) continue;
 
     if (!groups.has(parentCell)) {
-      groups.set(parentCell, { sum: 0, count: 0, soldCount: 0, latSum: 0, lngSum: 0 });
+      groups.set(parentCell, { sum: 0, count: 0, soldCount: 0, surchargeCount: 0, latSum: 0, lngSum: 0 });
     }
     const g = groups.get(parentCell)!;
     g.sum += Number(cost);
@@ -1644,6 +1666,7 @@ export function computeMacroHexes(points: any[], targetRes: number = 4): MacroHe
     g.latSum += lat;
     g.lngSum += lng;
     if (isSold) g.soldCount++;
+    if (hasSurcharge) g.surchargeCount++;
   }
 
   const macroHexes: MacroHex[] = [];
@@ -1656,12 +1679,12 @@ export function computeMacroHexes(points: any[], targetRes: number = 4): MacroHe
     if (g.soldCount === g.count) {
       tier = 'sold_out';
       color = '#c084fc'; // Purple: unavailable
-    } else if (avgPrice >= 170) {
+    } else if (g.surchargeCount * 2 >= g.count) {
       tier = 'high_demand';
-      color = '#ef4444'; // Red: $170+
+      color = '#ef4444'; // Red: demand surcharge
     } else if (avgPrice >= 130) {
       tier = 'congested';
-      color = '#f97316'; // Orange: $130 - $170
+      color = '#f97316'; // Orange: $130+
     } else if (avgPrice > 55) {
       tier = 'standard';
       color = '#38bdf8'; // Blue: $55 - $130

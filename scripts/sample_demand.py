@@ -605,10 +605,10 @@ def probe_starlink_availability(lat: float, lng: float) -> Optional[Dict[str, An
 
             if deposit > 0:
                 status = "sold_out"       # Purple: unavailable
-            elif total_monthly >= 170:
-                status = "high_demand"    # Red: $170+
+            elif surcharge > 0:
+                status = "high_demand"    # Red: demand surcharge
             elif total_monthly >= 130:
-                status = "congested"      # Orange: $130 - $170
+                status = "congested"      # Orange: $130+
             elif total_monthly > 55:
                 status = "standard"       # Blue: $55 - $130
             else:

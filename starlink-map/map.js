@@ -89,7 +89,7 @@
   const DEG2RAD = Math.PI / 180;
   const FOUR_PI = 4 * Math.PI;
   const LIVE_CHECK_MAINTENANCE = true;
-  const CLIENT_VERSION = '2.17.0';
+  const CLIENT_VERSION = '2.18.0';
   let lastTouchInteractionAt = 0;
   let isMobileDetailsExpanded = false;
 
@@ -465,12 +465,12 @@
       if (total !== undefined && total !== null) {
         total = Number(total);
         if (base === undefined || base === null) {
-          base = total >= 170 ? 170 : total >= 130 ? 130 : total <= 55 ? 55 : 120;
+          base = total >= 130 ? 130 : total <= 55 ? 55 : 120;
         }
         adj = Math.round((total - Number(base)) * 100) / 100;
       } else {
         total = pt.status === 'discounted' ? 55 : pt.status === 'congested' ? 143 : 120;
-        base = total >= 170 ? 170 : total >= 130 ? 130 : total <= 55 ? 55 : 120;
+        base = total >= 130 ? 130 : total <= 55 ? 55 : 120;
         adj = Math.round((total - base) * 100) / 100;
       }
     }
@@ -484,26 +484,26 @@
     };
   }
 
-  // Monthly service tiers matching total cheapest monthly cost:
-  // Green: $0-55, Blue: $55-130, Orange: $130-170, Red: $170+, Purple: Unavailable
+  // Service tiers:
+  // Green: $0-55, Blue: $55-130, Orange: $130+, Red: Demand Surcharge, Purple: Unavailable
   function getTierColor(pt) {
     if (pt.status === 'sold_out') return '#c084fc'; // Purple: unavailable
     const pricing = getPointPricing(pt);
+    if ((pricing.surcharge || 0) > 0) return '#ef4444'; // Red: demand surcharge
     const cost = pricing.total !== null ? pricing.total : 120;
     if (cost <= 55) return '#10b981';  // Green: $0 - $55
     if (cost < 130) return '#38bdf8'; // Blue: $55 - $130
-    if (cost < 170) return '#f97316'; // Orange: $130 - $170
-    return '#ef4444';                 // Red: $170+
+    return '#f97316';                 // Orange: $130+
   }
 
   function getTierKey(pt) {
     if (pt.status === 'sold_out') return 'sold_out'; // Purple: unavailable
     const pricing = getPointPricing(pt);
+    if ((pricing.surcharge || 0) > 0) return 'high_demand'; // Red: demand surcharge
     const cost = pricing.total !== null ? pricing.total : 120;
     if (cost <= 55) return 'discounted';  // Green: $0 - $55
     if (cost < 130) return 'standard';   // Blue: $55 - $130
-    if (cost < 170) return 'congested';  // Orange: $130 - $170
-    return 'high_demand';                // Red: $170+
+    return 'congested';                  // Orange: $130+
   }
 
   // Generates geographically invariant regular hexagon coordinates (12.5 km circumradius matching Starlink cells)
@@ -1124,13 +1124,14 @@
         parentCell = null;
       }
       if (!parentCell) continue;
-      if (!groups.has(parentCell)) groups.set(parentCell, { sum: 0, count: 0, soldCount: 0, latSum: 0, lngSum: 0 });
+      if (!groups.has(parentCell)) groups.set(parentCell, { sum: 0, count: 0, soldCount: 0, surchargeCount: 0, latSum: 0, lngSum: 0 });
       const g = groups.get(parentCell);
       g.sum += Number(cost);
       g.count++;
       g.latSum += lat;
       g.lngSum += lng;
       if (isSold) g.soldCount++;
+      else if ((Number(pt.surcharge_amount) || 0) > 0) g.surchargeCount++;
     }
     const result = [];
     for (const [cell, g] of groups.entries()) {
@@ -1138,7 +1139,7 @@
       let tier = 'standard';
       let color = '#38bdf8';
       if (g.soldCount === g.count) { tier = 'sold_out'; color = '#c084fc'; }
-      else if (avgPrice >= 170) { tier = 'high_demand'; color = '#ef4444'; }
+      else if (g.surchargeCount * 2 >= g.count) { tier = 'high_demand'; color = '#ef4444'; }
       else if (avgPrice >= 130) { tier = 'congested'; color = '#f97316'; }
       else if (avgPrice > 55) { tier = 'standard'; color = '#38bdf8'; }
       else { tier = 'discounted'; color = '#10b981'; }
@@ -1534,11 +1535,12 @@
 
       if (isSold) {
         soldCount++;
+      } else if ((pricing.surcharge || 0) > 0) {
+        surchargeCount++;
       } else {
         if (cost <= 55) discountCount++;
         else if (cost < 130) standardCount++;
-        else if (cost < 170) congestedCount++;
-        else surchargeCount++; // Red: $170+
+        else congestedCount++;
       }
     }
 
@@ -1739,7 +1741,7 @@
 
     const cost = totalMonthly !== null ? totalMonthly : 120;
     let tierClass = isSold ? 'tier-waitlist' :
-      cost >= 170 ? 'tier-high' :
+      surcharge > 0 ? 'tier-high' :
         cost >= 130 ? 'tier-congested' :
           cost > 55 ? 'tier-standard' :
             'tier-discount';
@@ -1747,7 +1749,7 @@
     if (!preserveExpand) {
       const tierMetric = isSold ? 'sold_out' :
         isUnsampled ? 'unsampled' :
-          cost >= 170 ? 'high_demand' :
+          surcharge > 0 ? 'high_demand' :
             cost >= 130 ? 'congested' :
               cost > 55 ? 'standard' :
                 'discounted';
@@ -1755,8 +1757,8 @@
     }
 
     let tierTitle = isSold ? 'UNAVAILABLE (SOLD OUT)' :
-      cost >= 170 ? '$170+ HIGH CONGESTION COST' :
-        cost >= 130 ? '$130–$170 CONGESTION ADJUSTED' :
+      surcharge > 0 ? 'DEMAND SURCHARGE' :
+        cost >= 130 ? '$130+ CONGESTION ADJUSTED' :
           cost > 55 ? '$55–$130 STANDARD BASE RATE' :
             isUnsampled ? 'UNSAMPLED CELL' :
               '$0–$55 CHEAPEST / DISCOUNTED';

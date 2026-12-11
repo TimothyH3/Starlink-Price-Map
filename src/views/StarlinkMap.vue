@@ -120,7 +120,7 @@
       <!-- Floating Map Legend -->
       <div class="floating-legend font-mono">
         <div class="legend-header">
-          <span class="legend-title">MONTHLY SERVICE TIERS</span>
+          <span class="legend-title">SERVICE TIERS</span>
         </div>
         <div class="legend-items">
           <div class="legend-item tier-green">
@@ -133,11 +133,11 @@
           </div>
           <div class="legend-item tier-orange">
             <span class="legend-swatch swatch-orange"></span>
-            <span class="legend-label">$130–$170</span>
+            <span class="legend-label">$130+</span>
           </div>
           <div class="legend-item tier-red">
             <span class="legend-swatch swatch-red"></span>
-            <span class="legend-label">$170+</span>
+            <span class="legend-label">Demand Surcharge</span>
           </div>
           <div class="legend-item tier-purple">
             <span class="legend-swatch swatch-purple"></span>
@@ -418,7 +418,7 @@ const MODE_FADE_MS = 220;
 const DEG2RAD = Math.PI / 180;
 const FOUR_PI = 4 * Math.PI;
 const LIVE_CHECK_MAINTENANCE = true;
-const CLIENT_VERSION = '2.17.0';
+const CLIENT_VERSION = '2.18.0';
 const STATUS_FROM_CODE = ['discounted', 'standard', 'congested', 'high_demand', 'sold_out'] as const;
 let lastTouchInteractionAt = 0;
 
@@ -680,12 +680,12 @@ function getPointPricing(rec: SurchargeRecord) {
     if (total !== undefined && total !== null) {
       total = Number(total);
       if (base === undefined || base === null) {
-        base = total >= 170 ? 170 : total >= 130 ? 130 : total <= 55 ? 55 : 120;
+        base = total >= 130 ? 130 : total <= 55 ? 55 : 120;
       }
       adj = Math.round((total - Number(base)) * 100) / 100;
     } else {
       total = rec.status === 'discounted' ? 55 : rec.status === 'congested' ? 143 : 120;
-      base = total >= 170 ? 170 : total >= 130 ? 130 : total <= 55 ? 55 : 120;
+      base = total >= 130 ? 130 : total <= 55 ? 55 : 120;
       adj = Math.round((total - base) * 100) / 100;
     }
   }
@@ -703,26 +703,26 @@ function isPending(rec: SurchargeRecord): boolean {
   return !!rec.isUnsampled || rec.status === 'unsampled' || (rec.monthly_service_fee === null && rec.surcharge_amount === null);
 }
 
-// Monthly service tiers matching total cheapest monthly cost:
-// Green: $0-55, Blue: $55-130, Orange: $130-170, Red: $170+, Purple: Unavailable
+// Service tiers:
+// Green: $0-55, Blue: $55-130, Orange: $130+, Red: Demand Surcharge, Purple: Unavailable
 function getTierColor(node: SurchargeRecord): string {
   if (node.status === 'sold_out') return '#c084fc'; // Purple: unavailable
   const pricing = getPointPricing(node);
+  if ((pricing.surcharge || 0) > 0) return '#ef4444'; // Red: demand surcharge
   const cost = pricing.total !== null ? pricing.total : 120;
   if (cost <= 55) return '#10b981';  // Green: $0 - $55
   if (cost < 130) return '#38bdf8'; // Blue: $55 - $130
-  if (cost < 170) return '#f97316'; // Orange: $130 - $170
-  return '#ef4444';                 // Red: $170+
+  return '#f97316';                 // Orange: $130+
 }
 
 function getTierKey(node: SurchargeRecord): string {
   if (node.status === 'sold_out') return 'sold_out'; // Purple: unavailable
   const pricing = getPointPricing(node);
+  if ((pricing.surcharge || 0) > 0) return 'high_demand'; // Red: demand surcharge
   const cost = pricing.total !== null ? pricing.total : 120;
   if (cost <= 55) return 'discounted';  // Green: $0 - $55
   if (cost < 130) return 'standard';   // Blue: $55 - $130
-  if (cost < 170) return 'congested';  // Orange: $130 - $170
-  return 'high_demand';                // Red: $170+
+  return 'congested';                  // Orange: $130+
 }
 
 function getHexagonLatLngs(centerLat: number, centerLng: number, radiusKm: number = 12.5): [number, number][] {
@@ -768,8 +768,8 @@ function getBannerClass(rec: SurchargeRecord): string {
   if (rec.status === 'sold_out') return 'banner-sold_out';
   const pricing = getPointPricing(rec);
   if (isPending(rec)) return 'banner-unsampled';
+  if ((pricing.surcharge || 0) > 0) return 'banner-high_demand';
   const cost = pricing.total !== null ? pricing.total : 120;
-  if (cost >= 170) return 'banner-high_demand';
   if (cost >= 130) return 'banner-congested';
   if (cost > 55) return 'banner-standard';
   return 'banner-discount';
@@ -779,9 +779,9 @@ function getStatusTitle(rec: SurchargeRecord): string {
   if (rec.status === 'sold_out') return 'UNAVAILABLE';
   const pricing = getPointPricing(rec);
   if (isPending(rec)) return 'UNSAMPLED CELL';
+  if ((pricing.surcharge || 0) > 0) return 'DEMAND SURCHARGE';
   const cost = pricing.total !== null ? pricing.total : 120;
-  if (cost >= 170) return '$170+T';
-  if (cost >= 130) return '$130–$170';
+  if (cost >= 130) return '$130+';
   if (cost > 55) return '$55–$130';
   return '$0–$55';
 }
@@ -1231,8 +1231,8 @@ function updateHoverFromLatLng(latlng: any) {
       const isSold = hoveredCell.status === 'sold_out';
       let tip = '';
       if (isSold) tip = 'Unavailable (Capacity Sold Out)';
-      else if (fee >= 170) tip = `${formatMoney(fee)}/mo (Red: $170+ High Cost)` + (s > 0 ? ` [+$${s} Surcharge]` : '');
-      else if (fee >= 130) tip = `${formatMoney(fee)}/mo (Orange: $130–$170 Congestion Adjusted)` + (s > 0 ? ` [+$${s} Surcharge]` : '');
+      else if (s > 0) tip = `${formatMoney(fee)}/mo (Red: +$${s} Demand Surcharge)`;
+      else if (fee >= 130) tip = `${formatMoney(fee)}/mo (Orange: $130+ Congestion Adjusted)`;
       else if (fee > 55) tip = `${formatMoney(fee)}/mo (Blue: $55–$130 Standard Rate)`;
       else tip = `${formatMoney(fee)}/mo (Green: $0–$55 Cheapest / Discount)`;
 
@@ -1395,13 +1395,14 @@ function computeClientMacroHexes(points: any[], targetRes: number): MacroHex[] {
       parentCell = null;
     }
     if (!parentCell) continue;
-    if (!groups.has(parentCell)) groups.set(parentCell, { sum: 0, count: 0, soldCount: 0, latSum: 0, lngSum: 0 });
+    if (!groups.has(parentCell)) groups.set(parentCell, { sum: 0, count: 0, soldCount: 0, surchargeCount: 0, latSum: 0, lngSum: 0 });
     const g = groups.get(parentCell)!;
     g.sum += Number(cost);
     g.count++;
     g.latSum += lat;
     g.lngSum += lng;
     if (isSold) g.soldCount++;
+    else if ((Number(pt.surcharge_amount) || 0) > 0) g.surchargeCount++;
   }
   const result: MacroHex[] = [];
   for (const [cell, g] of groups.entries()) {
@@ -1409,7 +1410,7 @@ function computeClientMacroHexes(points: any[], targetRes: number): MacroHex[] {
     let tier: 'discounted' | 'standard' | 'congested' | 'high_demand' | 'sold_out' = 'standard';
     let color = '#38bdf8';
     if (g.soldCount === g.count) { tier = 'sold_out'; color = '#c084fc'; }
-    else if (avgPrice >= 170) { tier = 'high_demand'; color = '#ef4444'; }
+    else if (g.surchargeCount * 2 >= g.count) { tier = 'high_demand'; color = '#ef4444'; }
     else if (avgPrice >= 130) { tier = 'congested'; color = '#f97316'; }
     else if (avgPrice > 55) { tier = 'standard'; color = '#38bdf8'; }
     else { tier = 'discounted'; color = '#10b981'; }
@@ -1801,8 +1802,8 @@ function computeStats() {
 
     if (!isSold) {
       const cost = pricing.total !== null ? pricing.total : 120;
-      if (cost <= 55) discCount++;
-      else if (cost >= 170) surchCount++; // Red: $170+
+      if ((pricing.surcharge || 0) > 0) surchCount++; // Red: Demand Surcharge
+      else if (cost <= 55) discCount++;
     }
   }
 
@@ -1893,7 +1894,7 @@ async function handleMapClick(lat: number, lng: number, options: { skipAutoZoom?
       ? 'sold_out'
       : pricing.isUnsampled
         ? 'unsampled'
-        : cost >= 170
+        : (pricing.surcharge || 0) > 0
           ? 'high_demand'
           : cost >= 130
             ? 'congested'
