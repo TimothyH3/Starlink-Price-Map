@@ -34,6 +34,7 @@
 
   const THEME_STORAGE_KEY = 'portfolio-theme-mode';
   const LOWEST_HEX_ZOOM = 6; // Zoom threshold where Res 5 individual cells layer renders
+  const LIVE_CHECK_MAINTENANCE = true;
   const ESRI_TILES = {
     dark: {
       base: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
@@ -1022,22 +1023,24 @@
           </div>
         </div>
         <div class="card-footer">
-          <button id="btn-live-worker" class="worker-action-btn font-mono">
-            <span>CHECK SERVICE COST</span>
+          <button id="btn-live-worker" class="worker-action-btn font-mono" ${LIVE_CHECK_MAINTENANCE ? 'disabled aria-disabled="true"' : ''}>
+            <span>${LIVE_CHECK_MAINTENANCE ? 'SITE MAINTENANCE IN PROGRESS' : 'CHECK SERVICE COST'}</span>
           </button>
           <p class="card-note font-sans">
-            ${isLive
-        ? 'Directly qualified from Starlink checkout session via Cloudflare Worker proxy.'
-        : isUnsampled
-          ? 'Click above to query live Starlink address qualification and checkout pricing.'
-          : 'Verified sample from Supabase PostGIS.'}
+            ${LIVE_CHECK_MAINTENANCE
+        ? 'Live address qualification is temporarily disabled while site maintenance is in progress.'
+        : isLive
+          ? 'Directly qualified from Starlink checkout session via Cloudflare Worker proxy.'
+          : isUnsampled
+            ? 'Click above to query live Starlink address qualification and checkout pricing.'
+            : 'Verified sample from Supabase PostGIS.'}
           </p>
         </div>
       </div>
     `;
 
     const liveBtn = document.getElementById('btn-live-worker');
-    if (liveBtn) {
+    if (liveBtn && !LIVE_CHECK_MAINTENANCE) {
       liveBtn.addEventListener('click', function () {
         triggerLiveWorker(pt.lat, pt.lng);
       });
@@ -1116,6 +1119,7 @@
 
   // Invoke Cloudflare Worker Spatial Lookup
   async function triggerLiveWorker(lat, lng) {
+    if (LIVE_CHECK_MAINTENANCE) return;
     const liveBtn = document.getElementById('btn-live-worker');
     if (liveBtn) {
       liveBtn.disabled = true;

@@ -235,19 +235,22 @@
             <!-- Live Worker Trigger Action -->
             <div class="card-actions">
               <button
-                @click="triggerLiveWorkerCheck(inspectedLocation.lat, inspectedLocation.lng)"
+                @click="!LIVE_CHECK_MAINTENANCE && triggerLiveWorkerCheck(inspectedLocation.lat, inspectedLocation.lng)"
                 class="live-check-btn font-mono"
-                :disabled="isCheckingLive"
+                :disabled="LIVE_CHECK_MAINTENANCE || isCheckingLive"
+                :aria-disabled="LIVE_CHECK_MAINTENANCE ? 'true' : undefined"
               >
-                <span v-if="isCheckingLive" class="spinner"></span>
-                <span>{{ isCheckingLive ? 'CHECKING SERVICE COST...' : 'CHECK SERVICE COST' }}</span>
+                <span v-if="!LIVE_CHECK_MAINTENANCE && isCheckingLive" class="spinner"></span>
+                <span>{{ LIVE_CHECK_MAINTENANCE ? 'SITE MAINTENANCE IN PROGRESS' : (isCheckingLive ? 'CHECKING SERVICE COST...' : 'CHECK SERVICE COST') }}</span>
               </button>
               <p class="live-check-note font-sans">
-                {{ inspectedLocation.isLiveVerified 
-                  ? 'Directly qualified from Starlink checkout session via Cloudflare Worker proxy.' 
-                  : inspectedLocation.isUnsampled
-                    ? 'Click above to query live Starlink address qualification and checkout pricing.'
-                    : 'Verified sample from Supabase PostGIS.' }}
+                {{ LIVE_CHECK_MAINTENANCE
+                  ? 'Live address qualification is temporarily disabled while site maintenance is in progress.'
+                  : inspectedLocation.isLiveVerified
+                    ? 'Directly qualified from Starlink checkout session via Cloudflare Worker proxy.'
+                    : inspectedLocation.isUnsampled
+                      ? 'Click above to query live Starlink address qualification and checkout pricing.'
+                      : 'Verified sample from Supabase PostGIS.' }}
               </p>
             </div>
           </div>
@@ -316,6 +319,7 @@ const workerApiUrl = ref(
 
 const THEME_STORAGE_KEY = 'portfolio-theme-mode';
 const LOWEST_HEX_ZOOM = 6;
+const LIVE_CHECK_MAINTENANCE = true;
 const ESRI_TILES = {
   dark: {
     base: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
@@ -1314,6 +1318,7 @@ function retryLiveWorkerCheck() {
 }
 
 async function triggerLiveWorkerCheck(lat: number, lng: number) {
+  if (LIVE_CHECK_MAINTENANCE) return;
   isCheckingLive.value = true;
   liveQueryError.value = null;
 
@@ -2065,7 +2070,11 @@ onBeforeUnmount(() => {
   box-shadow: 0 0 14px var(--accent-glow);
 }
 .live-check-btn:disabled {
-  opacity: 0.6;
+  background: rgba(128, 128, 128, 0.22);
+  border-color: var(--border-dashed, rgba(255, 255, 255, 0.14));
+  color: #737373;
+  box-shadow: none;
+  opacity: 0.78;
   cursor: not-allowed;
 }
 

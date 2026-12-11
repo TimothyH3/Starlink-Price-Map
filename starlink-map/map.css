@@ -908,7 +908,11 @@ textarea,
 }
 
 .worker-action-btn:disabled {
-  opacity: 0.6;
+  background: rgba(128, 128, 128, 0.22);
+  border-color: var(--border);
+  color: var(--text-muted);
+  box-shadow: none;
+  opacity: 0.78;
   cursor: not-allowed;
 }
 
