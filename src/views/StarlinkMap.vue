@@ -77,18 +77,36 @@
           </span>
         </button>
 
-        <button @click="toggleSidebar" class="hud-action-btn font-mono" title="Toggle Telemetry Sidebar">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-            <line x1="9" y1="3" x2="9" y2="21"></line>
-          </svg>
-          <span>{{ isSidebarCollapsed ? 'PANEL' : 'HIDE' }}</span>
-        </button>
+        <div ref="regionsDropdownRef" class="regions-dropdown-container" :class="{ open: isRegionsMenuOpen }">
+          <button
+            @click.stop="toggleRegionsMenu"
+            class="hud-action-btn regions-trigger-btn font-mono"
+            type="button"
+            aria-haspopup="true"
+            :aria-expanded="isRegionsMenuOpen ? 'true' : 'false'"
+            title="Jump to US Region"
+          >
+            <span>REGIONS</span>
+            <svg class="regions-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+          <ul class="regions-menu-list font-mono" role="menu">
+            <li role="none"><button type="button" @click="selectRegion([45.5, -120.5], 6)" class="regions-menu-item" role="menuitem">Pacific NW</button></li>
+            <li role="none"><button type="button" @click="selectRegion([38.5, -109.5], 6)" class="regions-menu-item" role="menuitem">Intermountain</button></li>
+            <li role="none"><button type="button" @click="selectRegion([36.5, -83.0], 6)" class="regions-menu-item" role="menuitem">Appalachia</button></li>
+            <li role="none"><button type="button" @click="selectRegion([32.5, -85.5], 6)" class="regions-menu-item" role="menuitem">Southeast</button></li>
+            <li role="none"><button type="button" @click="selectRegion([31.0, -99.0], 6)" class="regions-menu-item" role="menuitem">Texas</button></li>
+            <li role="none" class="regions-menu-divider" aria-hidden="true"></li>
+            <li role="none"><button type="button" @click="selectResetUs" class="regions-menu-item reset-view" role="menuitem">Reset US</button></li>
+          </ul>
+        </div>
       </div>
     </header>
 
     <!-- Main Workspace: Interactive Map Canvas -->
-    <main class="map-viewport-wrapper">
+    <main class="map-viewport-wrapper" :class="{ 'mobile-sheet-open': viewportIsMobile && !isSidebarCollapsed }">
       <div id="starlink-map-canvas" ref="mapCanvas" class="map-canvas"></div>
 
       <!-- Floating Map Legend -->
@@ -120,19 +138,8 @@
         </div>
       </div>
 
-      <!-- Macro Corridor Quick Jumps -->
-      <div class="corridor-quickjumps font-mono">
-        <span class="quickjump-label">REGIONS:</span>
-        <button @click="flyToRegion([45.5, -120.5], 6)" class="quickjump-btn">Pacific NW</button>
-        <button @click="flyToRegion([38.5, -109.5], 6)" class="quickjump-btn">Intermountain</button>
-        <button @click="flyToRegion([36.5, -83.0], 6)" class="quickjump-btn">Appalachia</button>
-        <button @click="flyToRegion([32.5, -85.5], 6)" class="quickjump-btn">Southeast</button>
-        <button @click="flyToRegion([31.0, -99.0], 6)" class="quickjump-btn">Texas</button>
-        <button @click="resetMapBounds" class="quickjump-btn reset-btn">Reset US</button>
-      </div>
-
       <!-- Telemetry Drawer / Sidebar -->
-      <aside v-show="!isSidebarCollapsed" class="telemetry-sidebar font-sans">
+      <aside class="telemetry-sidebar font-sans" :class="{ collapsed: isSidebarCollapsed, 'has-selection': !!(inspectedLocation || liveQueryError) }">
         <div class="sidebar-sheet-handle" aria-hidden="true"><span></span></div>
         <div class="sidebar-section">
           <div class="sidebar-heading-row">
@@ -183,80 +190,107 @@
           </div>
 
           <!-- Out of Map Boundaries Notice Card -->
-          <div v-else-if="inspectedLocation && inspectedLocation.status === 'out_of_bounds'" class="inspector-card">
+          <div v-else-if="inspectedLocation && inspectedLocation.status === 'out_of_bounds'" class="inspector-card" :class="{ 'details-expanded': isMobileDetailsExpanded }">
             <div class="card-status-banner banner-oob">
-              <span class="banner-title font-mono">OUT OF MAP BOUNDARIES</span>
-              <span class="banner-surcharge font-mono" style="color: #94a3b8;">✕</span>
+              <div class="card-header-titles">
+                <span class="banner-title font-mono">OUT OF MAP BOUNDARIES</span>
+              </div>
+              <div class="card-header-right">
+                <span class="banner-surcharge font-mono desktop-oob-mark" style="color: #94a3b8;">✕</span>
+                <button @click="closeSidebar" type="button" class="mobile-card-close" aria-label="Close inspector">✕</button>
+              </div>
             </div>
-            <div class="out-of-bounds-body font-sans">
-              <p class="out-of-bounds-lead">Selected area is out of map boundaries.</p>
-              <p class="out-of-bounds-note">This map only supports residential US addresses within contiguous US map boundaries (excluding cells completely over the Great Lakes or outside the country).</p>
-              <div class="out-of-bounds-coords font-mono">Selected coordinate: {{ inspectedLocation.lat.toFixed(3) }}°, {{ inspectedLocation.lng.toFixed(3) }}°</div>
+            <button @click="toggleMobileDetails" type="button" class="mobile-details-toggle font-mono" :aria-expanded="isMobileDetailsExpanded ? 'true' : 'false'">
+              <span class="mobile-details-label">{{ isMobileDetailsExpanded ? 'HIDE DETAILS' : 'DETAILS' }}</span>
+              <svg class="mobile-details-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+            <div class="card-expandable-details">
+              <div class="out-of-bounds-body font-sans">
+                <p class="out-of-bounds-lead">Selected area is out of map boundaries.</p>
+                <p class="out-of-bounds-note">This map only supports residential US addresses within contiguous US map boundaries (excluding cells completely over the Great Lakes or outside the country).</p>
+                <div class="out-of-bounds-coords font-mono">Selected coordinate: {{ inspectedLocation.lat.toFixed(3) }}°, {{ inspectedLocation.lng.toFixed(3) }}°</div>
+              </div>
             </div>
           </div>
 
           <!-- Active Inspected Pin Card -->
-          <div v-else-if="inspectedLocation" class="inspector-card">
+          <div v-else-if="inspectedLocation" class="inspector-card" :class="{ 'details-expanded': isMobileDetailsExpanded }">
             <div class="card-status-banner" :class="getBannerClass(inspectedLocation)">
-              <span class="banner-title font-mono">{{ getStatusTitle(inspectedLocation) }}</span>
-              <span class="banner-surcharge font-mono">{{ isPending(inspectedLocation) ? 'PENDING' : formatMoney(getPointPricing(inspectedLocation).total) + '/mo' }}</span>
-            </div>
-
-            <!-- Surcharge Callout Banner -->
-            <div v-if="(inspectedLocation.surcharge_amount || 0) > 0" class="surcharge-alert-banner font-mono">
-              <span>⚠️</span>
-              <span>+{{ formatMoney(inspectedLocation.surcharge_amount) }} ONE-TIME DEMAND SURCHARGE</span>
-            </div>
-
-            <div class="card-details font-mono">
-              <div class="detail-row">
-                <span class="detail-label">BASE SERVICE PLAN:</span>
-                <span class="detail-value">{{ isPending(inspectedLocation) ? 'Awaiting check' : formatMoney(getPointPricing(inspectedLocation).base) + '/mo' }}</span>
+              <div class="card-header-titles">
+                <span class="banner-title font-mono">{{ getStatusTitle(inspectedLocation) }}</span>
+                <span class="card-mobile-location font-sans">{{ cleanLocationName(inspectedLocation.location_name) }}</span>
               </div>
-              <div class="detail-row">
-                <span class="detail-label">SERVICE PRICE ADJUSTMENT:</span>
-                <span class="detail-value font-sans" :style="{ color: getPointPricing(inspectedLocation).adjustment > 0 ? 'var(--tier-congested, #fb923c)' : getPointPricing(inspectedLocation).adjustment < 0 ? 'var(--tier-discount, #34d399)' : 'var(--text-value, #e2e8f0)', fontWeight: '500' }">
-                  {{ isPending(inspectedLocation) ? 'Awaiting check' : getAdjustmentText(inspectedLocation) }}
-                </span>
-              </div>
-              <div class="detail-row" style="padding: 5px 0; border-top: 1px dashed var(--border-dashed, rgba(255,255,255,0.12)); border-bottom: 1px dashed var(--border-dashed, rgba(255,255,255,0.12)); font-weight: 600;">
-                <span class="detail-label" style="color: var(--text-primary, #ffffff);">TOTAL MONTHLY SERVICE:</span>
-                <span class="detail-value" style="color: var(--accent, #ffffff); font-size: 0.85rem;">{{ isPending(inspectedLocation) ? 'PENDING' : formatMoney(getPointPricing(inspectedLocation).total) + '/mo' }}</span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-label">ONE-TIME SURCHARGE:</span>
-                <span class="detail-value" :style="{ color: (inspectedLocation.surcharge_amount || 0) > 0 ? 'var(--tier-high, #ef4444)' : 'var(--tier-discount, #34d399)' }">{{ isPending(inspectedLocation) ? 'Pending' : ((inspectedLocation.surcharge_amount || 0) > 0 ? '+' + formatMoney(inspectedLocation.surcharge_amount) : '$0') }}</span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-label">LOCATION:</span>
-                <span class="detail-value font-sans">{{ cleanLocationName(inspectedLocation.location_name) }}</span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-label">LAST CHECKED:</span>
-                <span class="detail-value">{{ isPending(inspectedLocation) ? 'Awaiting check' : (inspectedLocation.detailsLoaded === false ? 'Loading...' : formatDate(inspectedLocation.last_checked || inspectedLocation.sampled_at)) }}</span>
+              <div class="card-header-right">
+                <span class="banner-surcharge font-mono">{{ isPending(inspectedLocation) ? 'PENDING' : formatMoney(getPointPricing(inspectedLocation).total) + '/mo' }}</span>
+                <button @click="closeSidebar" type="button" class="mobile-card-close" aria-label="Close inspector">✕</button>
               </div>
             </div>
+            <button @click="toggleMobileDetails" type="button" class="mobile-details-toggle font-mono" :aria-expanded="isMobileDetailsExpanded ? 'true' : 'false'">
+              <span class="mobile-details-label">{{ isMobileDetailsExpanded ? 'HIDE DETAILS' : 'DETAILS' }}</span>
+              <svg class="mobile-details-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
 
-            <!-- Live Worker Trigger Action -->
-            <div class="card-actions">
-              <button
-                @click="!LIVE_CHECK_MAINTENANCE && triggerLiveWorkerCheck(inspectedLocation.lat, inspectedLocation.lng)"
-                class="live-check-btn font-mono"
-                :disabled="LIVE_CHECK_MAINTENANCE || isCheckingLive"
-                :aria-disabled="LIVE_CHECK_MAINTENANCE ? 'true' : undefined"
-              >
-                <span v-if="!LIVE_CHECK_MAINTENANCE && isCheckingLive" class="spinner"></span>
-                <span>{{ LIVE_CHECK_MAINTENANCE ? 'SITE MAINTENANCE IN PROGRESS' : (isCheckingLive ? 'CHECKING SERVICE COST...' : 'CHECK SERVICE COST') }}</span>
-              </button>
-              <p class="live-check-note font-sans">
-                {{ LIVE_CHECK_MAINTENANCE
-                  ? 'Live address qualification is temporarily disabled while site maintenance is in progress.'
-                  : inspectedLocation.isLiveVerified
-                    ? 'Directly qualified from Starlink checkout session via Cloudflare Worker proxy.'
-                    : inspectedLocation.isUnsampled
-                      ? 'Click above to query live Starlink address qualification and checkout pricing.'
-                      : 'Verified sample from Supabase PostGIS.' }}
-              </p>
+            <div class="card-expandable-details">
+              <!-- Surcharge Callout Banner -->
+              <div v-if="(inspectedLocation.surcharge_amount || 0) > 0" class="surcharge-alert-banner font-mono">
+                <span>⚠️</span>
+                <span>+{{ formatMoney(inspectedLocation.surcharge_amount) }} ONE-TIME DEMAND SURCHARGE</span>
+              </div>
+
+              <div class="card-details font-mono">
+                <div class="detail-row">
+                  <span class="detail-label">BASE SERVICE PLAN:</span>
+                  <span class="detail-value">{{ isPending(inspectedLocation) ? 'Awaiting check' : formatMoney(getPointPricing(inspectedLocation).base) + '/mo' }}</span>
+                </div>
+                <div class="detail-row">
+                  <span class="detail-label">SERVICE PRICE ADJUSTMENT:</span>
+                  <span class="detail-value font-sans" :style="{ color: getPointPricing(inspectedLocation).adjustment > 0 ? 'var(--tier-congested, #fb923c)' : getPointPricing(inspectedLocation).adjustment < 0 ? 'var(--tier-discount, #34d399)' : 'var(--text-value, #e2e8f0)', fontWeight: '500' }">
+                    {{ isPending(inspectedLocation) ? 'Awaiting check' : getAdjustmentText(inspectedLocation) }}
+                  </span>
+                </div>
+                <div class="detail-row" style="padding: 5px 0; border-top: 1px dashed var(--border-dashed, rgba(255,255,255,0.12)); border-bottom: 1px dashed var(--border-dashed, rgba(255,255,255,0.12)); font-weight: 600;">
+                  <span class="detail-label" style="color: var(--text-primary, #ffffff);">TOTAL MONTHLY SERVICE:</span>
+                  <span class="detail-value" style="color: var(--accent, #ffffff); font-size: 0.85rem;">{{ isPending(inspectedLocation) ? 'PENDING' : formatMoney(getPointPricing(inspectedLocation).total) + '/mo' }}</span>
+                </div>
+                <div class="detail-row">
+                  <span class="detail-label">ONE-TIME SURCHARGE:</span>
+                  <span class="detail-value" :style="{ color: (inspectedLocation.surcharge_amount || 0) > 0 ? 'var(--tier-high, #ef4444)' : 'var(--tier-discount, #34d399)' }">{{ isPending(inspectedLocation) ? 'Pending' : ((inspectedLocation.surcharge_amount || 0) > 0 ? '+' + formatMoney(inspectedLocation.surcharge_amount) : '$0') }}</span>
+                </div>
+                <div class="detail-row">
+                  <span class="detail-label">LOCATION:</span>
+                  <span class="detail-value font-sans">{{ cleanLocationName(inspectedLocation.location_name) }}</span>
+                </div>
+                <div class="detail-row">
+                  <span class="detail-label">LAST CHECKED:</span>
+                  <span class="detail-value">{{ isPending(inspectedLocation) ? 'Awaiting check' : (inspectedLocation.detailsLoaded === false ? 'Loading...' : formatDate(inspectedLocation.last_checked || inspectedLocation.sampled_at)) }}</span>
+                </div>
+              </div>
+
+              <!-- Live Worker Trigger Action -->
+              <div class="card-actions">
+                <button
+                  @click="!LIVE_CHECK_MAINTENANCE && triggerLiveWorkerCheck(inspectedLocation.lat, inspectedLocation.lng)"
+                  class="live-check-btn font-mono"
+                  :disabled="LIVE_CHECK_MAINTENANCE || isCheckingLive"
+                  :aria-disabled="LIVE_CHECK_MAINTENANCE ? 'true' : undefined"
+                >
+                  <span v-if="!LIVE_CHECK_MAINTENANCE && isCheckingLive" class="spinner"></span>
+                  <span>{{ LIVE_CHECK_MAINTENANCE ? 'SITE MAINTENANCE IN PROGRESS' : (isCheckingLive ? 'CHECKING SERVICE COST...' : 'CHECK SERVICE COST') }}</span>
+                </button>
+                <p class="live-check-note font-sans">
+                  {{ LIVE_CHECK_MAINTENANCE
+                    ? 'Live address qualification is temporarily disabled while site maintenance is in progress.'
+                    : inspectedLocation.isLiveVerified
+                      ? 'Directly qualified from Starlink checkout session via Cloudflare Worker proxy.'
+                      : inspectedLocation.isUnsampled
+                        ? 'Click above to query live Starlink address qualification and checkout pricing.'
+                        : 'Verified sample from Supabase PostGIS.' }}
+                </p>
+              </div>
             </div>
           </div>
 
@@ -342,7 +376,7 @@ const MODE_FADE_MS = 220;
 const DEG2RAD = Math.PI / 180;
 const FOUR_PI = 4 * Math.PI;
 const LIVE_CHECK_MAINTENANCE = true;
-const CLIENT_VERSION = '2.12.0';
+const CLIENT_VERSION = '2.13.0';
 const STATUS_FROM_CODE = ['discounted', 'standard', 'congested', 'high_demand', 'sold_out'] as const;
 let lastTouchInteractionAt = 0;
 
@@ -405,7 +439,11 @@ function getInitialTheme(): 'light' | 'dark' {
 // Reactive State
 const mapCanvas = ref<HTMLElement | null>(null);
 const themeMode = ref<'light' | 'dark'>(getInitialTheme());
+const viewportIsMobile = ref(isMobileViewport());
 const isSidebarCollapsed = ref(isMobileViewport());
+const isMobileDetailsExpanded = ref(false);
+const isRegionsMenuOpen = ref(false);
+const regionsDropdownRef = ref<HTMLElement | null>(null);
 const searchInputRef = ref<HTMLInputElement | null>(null);
 const searchQuery = ref('');
 const searchResults = ref<any[]>([]);
@@ -1225,6 +1263,7 @@ async function initMap() {
   mapInstance.on('mouseout', clearHoverHalo);
 
   mapInstance.on('click', (e: any) => {
+    isRegionsMenuOpen.value = false;
     searchResults.value = [];
     if (searchInputRef.value && document.activeElement === searchInputRef.value) {
       searchInputRef.value.blur();
@@ -1739,6 +1778,7 @@ function ensureSidebarOpen() {
 }
 
 async function handleMapClick(lat: number, lng: number, options: { skipAutoZoom?: boolean } = {}) {
+  isMobileDetailsExpanded.value = false;
   ensureSidebarOpen();
   const reqSeq = ++selectionRequestSeq;
   const snapped = snapToHexGrid(lat, lng);
@@ -2128,18 +2168,51 @@ function resetMapBounds() {
   }
 }
 
-function toggleSidebar() {
-  isSidebarCollapsed.value = !isSidebarCollapsed.value;
+function toggleRegionsMenu() {
+  searchResults.value = [];
+  if (searchInputRef.value && document.activeElement === searchInputRef.value) {
+    searchInputRef.value.blur();
+  }
+  isRegionsMenuOpen.value = !isRegionsMenuOpen.value;
+}
+
+function selectRegion(center: [number, number], zoom: number) {
+  isRegionsMenuOpen.value = false;
+  flyToRegion(center, zoom);
+}
+
+function selectResetUs() {
+  isRegionsMenuOpen.value = false;
+  resetMapBounds();
+}
+
+function toggleMobileDetails() {
+  isMobileDetailsExpanded.value = !isMobileDetailsExpanded.value;
+}
+
+function closeSidebar() {
+  isSidebarCollapsed.value = true;
+  isMobileDetailsExpanded.value = false;
   setTimeout(() => {
     if (mapInstance) mapInstance.invalidateSize();
   }, 250);
 }
 
-function closeSidebar() {
-  isSidebarCollapsed.value = true;
-  setTimeout(() => {
-    if (mapInstance) mapInstance.invalidateSize();
-  }, 250);
+function handleGlobalClick(e: MouseEvent) {
+  if (isRegionsMenuOpen.value && regionsDropdownRef.value && !regionsDropdownRef.value.contains(e.target as Node)) {
+    isRegionsMenuOpen.value = false;
+  }
+}
+
+function handleGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && isRegionsMenuOpen.value) {
+    isRegionsMenuOpen.value = false;
+  }
+}
+
+function handleViewportResize() {
+  viewportIsMobile.value = isMobileViewport();
+  if (mapInstance) mapInstance.invalidateSize({ animate: false });
 }
 
 let updatePollTimer: any = null;
@@ -2155,7 +2228,10 @@ onMounted(() => {
   checkForAppUpdate();
   updatePollTimer = setInterval(checkForAppUpdate, 60000);
   document.addEventListener('visibilitychange', handleVisibilityUpdate);
+  document.addEventListener('click', handleGlobalClick);
+  document.addEventListener('keydown', handleGlobalKeydown);
   window.addEventListener('pageshow', handlePageShowUpdate);
+  window.addEventListener('resize', handleViewportResize);
 });
 
 onBeforeUnmount(() => {
@@ -2164,7 +2240,10 @@ onBeforeUnmount(() => {
     updatePollTimer = null;
   }
   document.removeEventListener('visibilitychange', handleVisibilityUpdate);
+  document.removeEventListener('click', handleGlobalClick);
+  document.removeEventListener('keydown', handleGlobalKeydown);
   window.removeEventListener('pageshow', handlePageShowUpdate);
+  window.removeEventListener('resize', handleViewportResize);
   if (mapInstance) {
     mapInstance.remove();
     mapInstance = null;
@@ -2501,48 +2580,64 @@ onBeforeUnmount(() => {
 .swatch-red { background-color: #ef4444; box-shadow: 0 0 6px rgba(239, 68, 68, 0.7); }
 .swatch-purple { background-color: #c084fc; box-shadow: 0 0 6px rgba(192, 132, 252, 0.7); }
 
-/* Quick Jumps */
-.corridor-quickjumps {
+/* Header Regions Dropdown */
+.regions-dropdown-container {
+  position: relative;
+}
+.regions-trigger-btn {
+  gap: 6px;
+}
+.regions-chevron {
+  transition: transform 180ms ease;
+}
+.regions-dropdown-container.open .regions-chevron {
+  transform: rotate(180deg);
+}
+.regions-menu-list {
   position: absolute;
-  bottom: 24px;
-  left: 20px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: rgba(10, 10, 10, 0.92);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 176px;
+  background: #0a0a0a;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 8px;
-  padding: 8px 14px;
-  z-index: 50;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+  padding: 5px;
+  margin: 0;
+  list-style: none;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.7);
+  z-index: 300;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
 }
-
-.quickjump-label {
-  font-size: 0.72rem;
-  color: #737373;
+.regions-dropdown-container.open .regions-menu-list {
+  display: flex;
 }
-
-.quickjump-btn {
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #d4d4d4;
-  padding: 4px 10px;
-  border-radius: 5px;
-  font-size: 0.74rem;
+.regions-menu-item {
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  color: #cbd5e1;
+  padding: 8px 11px;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 0.76rem;
   cursor: pointer;
-  transition: all 150ms ease;
+  transition: background 140ms ease, color 140ms ease;
 }
-.quickjump-btn:hover {
-  background: rgba(255, 255, 255, 0.14);
+.regions-menu-item:hover,
+.regions-menu-item:active {
+  background: rgba(255, 255, 255, 0.1);
   color: #ffffff;
-  border-color: rgba(255, 255, 255, 0.35);
 }
-.quickjump-btn.reset-btn {
-  color: #a3a3a3;
-  border-left: 1px solid rgba(255, 255, 255, 0.15);
-  margin-left: 4px;
+.regions-menu-item.reset-view {
+  color: #94a3b8;
+}
+.regions-menu-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 3px 6px;
 }
 
 /* Telemetry Sidebar */
@@ -2606,8 +2701,30 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
   background: rgba(255, 255, 255, 0.06);
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+.card-header-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.card-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.card-mobile-location,
+.mobile-card-close,
+.mobile-details-toggle {
+  display: none;
+}
+.card-expandable-details {
+  display: block;
 }
 .banner-discount {
   background: rgba(16, 185, 129, 0.14);
@@ -3053,23 +3170,45 @@ onBeforeUnmount(() => {
 .starlink-map-container[data-theme="light"] .item-name {
   color: #000000;
 }
-.starlink-map-container[data-theme="light"] .hud-action-btn,
-.starlink-map-container[data-theme="light"] .quickjump-btn {
+.starlink-map-container[data-theme="light"] .hud-action-btn {
   background: rgba(0, 0, 0, 0.05);
   border-color: rgba(0, 0, 0, 0.13);
   color: #333333;
 }
-.starlink-map-container[data-theme="light"] .hud-action-btn:hover,
-.starlink-map-container[data-theme="light"] .quickjump-btn:hover {
+.starlink-map-container[data-theme="light"] .hud-action-btn:hover {
   background: rgba(0, 0, 0, 0.1);
   color: #000000;
   border-color: rgba(0, 0, 0, 0.35);
 }
+.starlink-map-container[data-theme="light"] .regions-menu-list {
+  background: #ffffff;
+  border-color: rgba(0, 0, 0, 0.14);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.12);
+}
+.starlink-map-container[data-theme="light"] .regions-menu-item {
+  color: #334155;
+}
+.starlink-map-container[data-theme="light"] .regions-menu-item:hover,
+.starlink-map-container[data-theme="light"] .regions-menu-item:active {
+  background: rgba(0, 0, 0, 0.06);
+  color: #000000;
+}
+.starlink-map-container[data-theme="light"] .regions-menu-divider {
+  background: rgba(0, 0, 0, 0.08);
+}
+.starlink-map-container[data-theme="light"] .mobile-card-close,
+.starlink-map-container[data-theme="light"] .mobile-details-toggle {
+  background: rgba(0, 0, 0, 0.04);
+  border-color: rgba(0, 0, 0, 0.12);
+  color: #334155;
+}
+.starlink-map-container[data-theme="light"] .card-mobile-location {
+  color: #475569;
+}
 .starlink-map-container[data-theme="light"] .map-canvas {
   background: #ffffff;
 }
-.starlink-map-container[data-theme="light"] .floating-legend,
-.starlink-map-container[data-theme="light"] .corridor-quickjumps {
+.starlink-map-container[data-theme="light"] .floating-legend {
   background: rgba(255, 255, 255, 0.96);
   border-color: rgba(0, 0, 0, 0.13);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.12);
@@ -3215,6 +3354,12 @@ onBeforeUnmount(() => {
   }
 }
 
+@media (min-width: 769px) {
+  .telemetry-sidebar.collapsed {
+    display: flex;
+  }
+}
+
 @media (max-width: 900px) {
   .map-hud-header {
     padding: 0 14px;
@@ -3222,21 +3367,6 @@ onBeforeUnmount(() => {
   }
   .hud-search-bar {
     max-width: 280px;
-  }
-  .corridor-quickjumps {
-    left: 12px;
-    right: 12px;
-    bottom: 16px;
-    max-width: calc(100% - 76px);
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-  }
-  .corridor-quickjumps::-webkit-scrollbar {
-    display: none;
-  }
-  .quickjump-btn {
-    flex-shrink: 0;
   }
   .telemetry-sidebar {
     position: absolute;
@@ -3277,6 +3407,13 @@ onBeforeUnmount(() => {
     padding: 6px 10px;
     min-height: 36px;
     font-size: 0.72rem;
+  }
+  .regions-menu-list {
+    min-width: 185px;
+  }
+  .regions-menu-item {
+    padding: 10px 12px;
+    font-size: 0.78rem;
   }
   .hud-search-bar {
     order: 3;
@@ -3337,31 +3474,13 @@ onBeforeUnmount(() => {
     height: 9px;
     flex-shrink: 0;
   }
-  .corridor-quickjumps {
-    left: 10px;
-    right: 10px;
-    max-width: none;
-    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-    padding: 6px 8px;
-    gap: 6px;
-    border-radius: 8px;
-  }
-  .quickjump-label {
-    display: none;
-  }
-  .quickjump-btn {
-    padding: 6px 10px;
-    min-height: 32px;
-    font-size: 0.72rem;
-    flex-shrink: 0;
-  }
-  .quickjump-btn.reset-btn {
-    border-left: none;
-    margin-left: 0;
-  }
   :deep(.leaflet-bottom.leaflet-right) {
-    bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
     right: 4px;
+    transition: bottom 200ms ease;
+  }
+  .map-viewport-wrapper.mobile-sheet-open :deep(.leaflet-bottom.leaflet-right) {
+    bottom: calc(106px + env(safe-area-inset-bottom, 0px));
   }
   :deep(.leaflet-control-zoom a) {
     width: 36px !important;
@@ -3385,17 +3504,33 @@ onBeforeUnmount(() => {
     width: 100%;
     max-width: 100%;
     height: auto;
-    max-height: min(64dvh, 520px);
+    max-height: min(68dvh, 560px);
     border-left: none;
     border-top: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 16px 16px 0 0;
+    border-radius: 14px 14px 0 0;
     box-shadow: 0 -16px 40px rgba(0, 0, 0, 0.55);
     padding-bottom: env(safe-area-inset-bottom, 0px);
     z-index: 250;
   }
+  .telemetry-sidebar.collapsed {
+    display: none;
+  }
   .starlink-map-container[data-theme="light"] .telemetry-sidebar {
     border-top-color: rgba(0, 0, 0, 0.14);
     box-shadow: 0 -14px 36px rgba(15, 23, 42, 0.14);
+  }
+  .telemetry-sidebar.has-selection .sidebar-sheet-handle,
+  .telemetry-sidebar.has-selection .sidebar-heading-row {
+    display: none;
+  }
+  .telemetry-sidebar.has-selection .sidebar-section {
+    padding: 0;
+    border-bottom: none;
+  }
+  .telemetry-sidebar.has-selection .inspector-card {
+    border: none;
+    border-radius: 0;
+    background: transparent;
   }
   .sidebar-sheet-handle {
     display: flex;
@@ -3427,7 +3562,72 @@ onBeforeUnmount(() => {
     padding: 8px 16px 18px;
   }
   .card-status-banner {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+  .banner-title {
+    font-size: 0.69rem;
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .card-mobile-location {
+    display: block;
+    font-size: 0.74rem;
+    color: #cbd5e1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .card-mobile-location:empty {
+    display: none;
+  }
+  .desktop-oob-mark {
+    display: none;
+  }
+  .mobile-card-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.06);
+    color: #cbd5e1;
+    font-size: 0.85rem;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .mobile-details-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
     padding: 8px 12px;
+    min-height: 36px;
+    background: rgba(255, 255, 255, 0.04);
+    border: none;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    color: #94a3b8;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    cursor: pointer;
+  }
+  .mobile-details-chevron {
+    transition: transform 200ms ease;
+  }
+  .inspector-card.details-expanded .mobile-details-chevron {
+    transform: rotate(180deg);
+  }
+  .card-expandable-details {
+    display: none;
+  }
+  .inspector-card.details-expanded .card-expandable-details {
+    display: block;
   }
   .card-details {
     padding: 10px 12px;

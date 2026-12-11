@@ -55,8 +55,9 @@
   const DEG2RAD = Math.PI / 180;
   const FOUR_PI = 4 * Math.PI;
   const LIVE_CHECK_MAINTENANCE = true;
-  const CLIENT_VERSION = '2.12.0';
+  const CLIENT_VERSION = '2.13.0';
   let lastTouchInteractionAt = 0;
+  let isMobileDetailsExpanded = false;
 
   function isMobileViewport() {
     return window.innerWidth <= 768;
@@ -64,6 +65,13 @@
 
   function isCoarsePointer() {
     return !!(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
+  }
+
+  function closeRegionsMenu() {
+    const container = document.getElementById('regions-dropdown-container');
+    const trigger = document.getElementById('btn-regions-menu');
+    if (container) container.classList.remove('open');
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
   }
 
   function dismissSearchUI(blurInput) {
@@ -1014,6 +1022,7 @@
     });
 
     map.on('click', function (e) {
+      closeRegionsMenu();
       dismissSearchUI(true);
       if (isCoarsePointer() || (Date.now() - lastTouchInteractionAt) < 1000) {
         clearHoverHalo();
@@ -1493,7 +1502,7 @@
   }
 
   function inspectAndHydrateCell(cell) {
-    displayPointDetails(cell, 0);
+    displayPointDetails(cell, 0, false);
     if (!cell.detailsLoaded && cell.cellKey) {
       fetchPointDetailsFromEdge(cell.cellKey, cell.centerLat, cell.centerLng).then(hydrated => {
         if (
@@ -1501,7 +1510,7 @@
           currentlyInspected &&
           (currentlyInspected.cellKey === cell.cellKey || currentlyInspected.h3Index === cell.cellKey)
         ) {
-          displayPointDetails(hydrated, 0);
+          displayPointDetails(hydrated, 0, true);
         }
       });
     }
@@ -1562,39 +1571,76 @@
     }
   }
 
+  function syncMobileWorkspaceSheetClass() {
+    const sidebar = document.getElementById('telemetry-sidebar');
+    const workspace = document.querySelector('.map-workspace');
+    if (!workspace || !sidebar) return;
+    const isOpen = isMobileViewport() && !sidebar.classList.contains('collapsed');
+    workspace.classList.toggle('mobile-sheet-open', isOpen);
+  }
+
   function openSidebar() {
     const sidebar = document.getElementById('telemetry-sidebar');
-    const sidebarToggle = document.getElementById('btn-toggle-sidebar');
     if (sidebar && sidebar.classList.contains('collapsed')) {
       sidebar.classList.remove('collapsed');
-      if (sidebarToggle) {
-        const label = sidebarToggle.querySelector('span');
-        if (label) label.textContent = 'HIDE';
-      }
+      syncMobileWorkspaceSheetClass();
       if (map) {
         map.invalidateSize({ animate: false });
         setTimeout(() => map.invalidateSize(), 250);
       }
+    } else {
+      syncMobileWorkspaceSheetClass();
     }
   }
 
   function closeSidebar() {
     const sidebar = document.getElementById('telemetry-sidebar');
-    const sidebarToggle = document.getElementById('btn-toggle-sidebar');
     if (sidebar && !sidebar.classList.contains('collapsed')) {
       sidebar.classList.add('collapsed');
-      if (sidebarToggle) {
-        const label = sidebarToggle.querySelector('span');
-        if (label) label.textContent = 'DETAILS';
-      }
+      isMobileDetailsExpanded = false;
+      syncMobileWorkspaceSheetClass();
       if (map) {
         setTimeout(() => map.invalidateSize(), 250);
       }
     }
   }
 
+  function wireInspectorCardActions(container, expanded) {
+    const card = container.querySelector('.pin-card');
+    if (!card) return;
+
+    const closeBtn = card.querySelector('.mobile-card-close');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', closeSidebar);
+    }
+
+    const detailsToggle = card.querySelector('.mobile-details-toggle');
+    if (detailsToggle) {
+      const label = detailsToggle.querySelector('.mobile-details-label');
+      card.classList.toggle('details-expanded', expanded);
+      detailsToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      if (label) label.textContent = expanded ? 'HIDE DETAILS' : 'DETAILS';
+
+      detailsToggle.addEventListener('click', function () {
+        isMobileDetailsExpanded = !card.classList.contains('details-expanded');
+        card.classList.toggle('details-expanded', isMobileDetailsExpanded);
+        this.setAttribute('aria-expanded', isMobileDetailsExpanded ? 'true' : 'false');
+        if (label) label.textContent = isMobileDetailsExpanded ? 'HIDE DETAILS' : 'DETAILS';
+        const sidebar = document.getElementById('telemetry-sidebar');
+        if (sidebar && isMobileDetailsExpanded) {
+          sidebar.scrollTop = 0;
+        }
+      });
+    }
+  }
+
   // Render Selection Details in Sidebar
-  function displayPointDetails(pt, distKm) {
+  function displayPointDetails(pt, distKm, preserveExpand = false) {
+    if (!preserveExpand) {
+      isMobileDetailsExpanded = false;
+    }
+    const sidebar = document.getElementById('telemetry-sidebar');
+    if (sidebar) sidebar.classList.add('has-selection');
     openSidebar();
     currentlyInspected = pt;
     const container = document.getElementById('inspector-content');
@@ -1661,52 +1707,68 @@
     container.innerHTML = `
       <div class="pin-card">
         <div class="card-header-bar ${tierClass}">
-          <span class="card-tier-label font-mono">${tierTitle}</span>
-          <span class="card-tier-fee font-mono">${feeDisplay}</span>
-        </div>
-        ${surchargeBanner}
-        <div class="card-body font-mono">
-          <div class="prop-row">
-            <span class="prop-name">BASE SERVICE PLAN:</span>
-            <span class="prop-value">${isUnsampled ? 'Awaiting check' : `${formatMoney(baseMonthly)}/mo`}</span>
+          <div class="card-header-titles">
+            <span class="card-tier-label font-mono">${tierTitle}</span>
+            <span class="card-mobile-location font-sans">${cleanLocationName(pt.location_name)}</span>
           </div>
-          <div class="prop-row">
-            <span class="prop-name">SERVICE PRICE ADJUSTMENT:</span>
-            <span class="prop-value font-sans" style="color: ${adjColor}; font-weight: 500;">${isUnsampled ? 'Awaiting check' : adjText}</span>
-          </div>
-          <div class="prop-row" style="padding: 5px 0; border-top: 1px dashed var(--border-dashed); border-bottom: 1px dashed var(--border-dashed); font-weight: 600;">
-            <span class="prop-name" style="color: var(--text-primary);">TOTAL MONTHLY SERVICE:</span>
-            <span class="prop-value" style="color: var(--accent); font-size: 0.85rem;">${isUnsampled ? 'PENDING' : `${formatMoney(totalMonthly)}/mo`}</span>
-          </div>
-          <div class="prop-row">
-            <span class="prop-name">ONE-TIME SURCHARGE:</span>
-            <span class="prop-value" style="color: ${surcharge > 0 ? 'var(--tier-high)' : 'var(--tier-discount)'}">${isUnsampled ? 'Pending' : (surcharge > 0 ? `+${formatMoney(surcharge)}` : '$0')}</span>
-          </div>
-          <div class="prop-row">
-            <span class="prop-name">LOCATION:</span>
-            <span class="prop-value font-sans">${cleanLocationName(pt.location_name)}</span>
-          </div>
-          <div class="prop-row">
-            <span class="prop-name">LAST CHECKED:</span>
-            <span class="prop-value">${isUnsampled ? 'Awaiting check' : isPendingDetails ? 'Loading...' : formatDate(pt.last_checked || pt.sampled_at)}</span>
+          <div class="card-header-right">
+            <span class="card-tier-fee font-mono">${feeDisplay}</span>
+            <button type="button" class="mobile-card-close" aria-label="Close inspector">✕</button>
           </div>
         </div>
-        <div class="card-footer">
-          <button id="btn-live-worker" class="worker-action-btn font-mono" ${LIVE_CHECK_MAINTENANCE ? 'disabled aria-disabled="true"' : ''}>
-            <span>${LIVE_CHECK_MAINTENANCE ? 'SITE MAINTENANCE IN PROGRESS' : 'CHECK SERVICE COST'}</span>
-          </button>
-          <p class="card-note font-sans">
-            ${LIVE_CHECK_MAINTENANCE
-        ? 'Live address qualification is temporarily disabled while site maintenance is in progress.'
-        : isLive
-          ? 'Directly qualified from Starlink checkout session via Cloudflare Worker proxy.'
-          : isUnsampled
-            ? 'Click above to query live Starlink address qualification and checkout pricing.'
-            : 'Verified sample from Supabase PostGIS.'}
-          </p>
+        <button type="button" class="mobile-details-toggle font-mono" aria-expanded="false">
+          <span class="mobile-details-label">DETAILS</span>
+          <svg class="mobile-details-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </button>
+        <div class="card-expandable-details">
+          ${surchargeBanner}
+          <div class="card-body font-mono">
+            <div class="prop-row">
+              <span class="prop-name">BASE SERVICE PLAN:</span>
+              <span class="prop-value">${isUnsampled ? 'Awaiting check' : `${formatMoney(baseMonthly)}/mo`}</span>
+            </div>
+            <div class="prop-row">
+              <span class="prop-name">SERVICE PRICE ADJUSTMENT:</span>
+              <span class="prop-value font-sans" style="color: ${adjColor}; font-weight: 500;">${isUnsampled ? 'Awaiting check' : adjText}</span>
+            </div>
+            <div class="prop-row" style="padding: 5px 0; border-top: 1px dashed var(--border-dashed); border-bottom: 1px dashed var(--border-dashed); font-weight: 600;">
+              <span class="prop-name" style="color: var(--text-primary);">TOTAL MONTHLY SERVICE:</span>
+              <span class="prop-value" style="color: var(--accent); font-size: 0.85rem;">${isUnsampled ? 'PENDING' : `${formatMoney(totalMonthly)}/mo`}</span>
+            </div>
+            <div class="prop-row">
+              <span class="prop-name">ONE-TIME SURCHARGE:</span>
+              <span class="prop-value" style="color: ${surcharge > 0 ? 'var(--tier-high)' : 'var(--tier-discount)'}">${isUnsampled ? 'Pending' : (surcharge > 0 ? `+${formatMoney(surcharge)}` : '$0')}</span>
+            </div>
+            <div class="prop-row">
+              <span class="prop-name">LOCATION:</span>
+              <span class="prop-value font-sans">${cleanLocationName(pt.location_name)}</span>
+            </div>
+            <div class="prop-row">
+              <span class="prop-name">LAST CHECKED:</span>
+              <span class="prop-value">${isUnsampled ? 'Awaiting check' : isPendingDetails ? 'Loading...' : formatDate(pt.last_checked || pt.sampled_at)}</span>
+            </div>
+          </div>
+          <div class="card-footer">
+            <button id="btn-live-worker" class="worker-action-btn font-mono" ${LIVE_CHECK_MAINTENANCE ? 'disabled aria-disabled="true"' : ''}>
+              <span>${LIVE_CHECK_MAINTENANCE ? 'SITE MAINTENANCE IN PROGRESS' : 'CHECK SERVICE COST'}</span>
+            </button>
+            <p class="card-note font-sans">
+              ${LIVE_CHECK_MAINTENANCE
+          ? 'Live address qualification is temporarily disabled while site maintenance is in progress.'
+          : isLive
+            ? 'Directly qualified from Starlink checkout session via Cloudflare Worker proxy.'
+            : isUnsampled
+              ? 'Click above to query live Starlink address qualification and checkout pricing.'
+              : 'Verified sample from Supabase PostGIS.'}
+            </p>
+          </div>
         </div>
       </div>
     `;
+
+    wireInspectorCardActions(container, isMobileDetailsExpanded);
 
     const liveBtn = document.getElementById('btn-live-worker');
     if (liveBtn && !LIVE_CHECK_MAINTENANCE) {
@@ -1719,6 +1781,9 @@
   }
 
   function displayOutOfBoundsNotice(lat, lng, boundary, reason) {
+    isMobileDetailsExpanded = false;
+    const sidebar = document.getElementById('telemetry-sidebar');
+    if (sidebar) sidebar.classList.add('has-selection');
     openSidebar();
     currentlyInspected = { lat, lng, status: 'out_of_bounds' };
     const container = document.getElementById('inspector-content');
@@ -1729,16 +1794,30 @@
       container.innerHTML = `
         <div class="pin-card">
           <div class="card-header-bar tier-oob">
-            <span class="card-tier-label font-mono">OUT OF MAP BOUNDARIES</span>
-            <span class="card-tier-fee font-mono" style="color: #94a3b8;">✕</span>
+            <div class="card-header-titles">
+              <span class="card-tier-label font-mono">OUT OF MAP BOUNDARIES</span>
+            </div>
+            <div class="card-header-right">
+              <span class="card-tier-fee font-mono desktop-oob-mark" style="color: #94a3b8;">✕</span>
+              <button type="button" class="mobile-card-close" aria-label="Close inspector">✕</button>
+            </div>
           </div>
-          <div class="out-of-bounds-body font-sans">
-            <p class="out-of-bounds-lead">Selected area is out of map boundaries.</p>
-            <p class="out-of-bounds-note">${detailText}</p>
-            <div class="out-of-bounds-coords font-mono">Selected coordinate: ${lat.toFixed(3)}°, ${lng.toFixed(3)}°</div>
+          <button type="button" class="mobile-details-toggle font-mono" aria-expanded="false">
+            <span class="mobile-details-label">DETAILS</span>
+            <svg class="mobile-details-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+          <div class="card-expandable-details">
+            <div class="out-of-bounds-body font-sans">
+              <p class="out-of-bounds-lead">Selected area is out of map boundaries.</p>
+              <p class="out-of-bounds-note">${detailText}</p>
+              <div class="out-of-bounds-coords font-mono">Selected coordinate: ${lat.toFixed(3)}°, ${lng.toFixed(3)}°</div>
+            </div>
           </div>
         </div>
       `;
+      wireInspectorCardActions(container, false);
     }
     dropRadarPin(lat, lng, boundary, true, true);
   }
@@ -2046,7 +2125,28 @@
       });
     }
 
-    // Quick Jumps
+    // Regions Dropdown & Quick Jumps
+    const regionsContainer = document.getElementById('regions-dropdown-container');
+    const regionsTrigger = document.getElementById('btn-regions-menu');
+    if (regionsContainer && regionsTrigger) {
+      regionsTrigger.addEventListener('click', function (e) {
+        e.stopPropagation();
+        dismissSearchUI(true);
+        const isOpen = regionsContainer.classList.toggle('open');
+        this.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      });
+
+      document.addEventListener('click', function (e) {
+        if (!regionsContainer.contains(e.target)) {
+          closeRegionsMenu();
+        }
+      });
+
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') closeRegionsMenu();
+      });
+    }
+
     const jumps = {
       'jump-pnw': { coords: [45.5, -120.5], zoom: 6 },
       'jump-west': { coords: [38.5, -109.5], zoom: 6 },
@@ -2060,6 +2160,7 @@
       const btn = document.getElementById(id);
       if (btn) {
         btn.addEventListener('click', function () {
+          closeRegionsMenu();
           const j = jumps[id];
           const targetZoom = id === 'jump-reset' ? (isMobileViewport() ? 3 : 5) : j.zoom;
           if (targetZoom >= LOWEST_HEX_ZOOM) {
@@ -2070,16 +2171,12 @@
       }
     });
 
-    // Sidebar Toggle & Initial Mobile Drawer State
-    const sidebarToggle = document.getElementById('btn-toggle-sidebar');
+    // Initial Mobile Drawer State & Close Button
     const sidebarCloseBtn = document.getElementById('btn-close-sidebar');
     const sidebar = document.getElementById('telemetry-sidebar');
     if (sidebar && isMobileViewport()) {
       sidebar.classList.add('collapsed');
-      if (sidebarToggle) {
-        const label = sidebarToggle.querySelector('span');
-        if (label) label.textContent = 'DETAILS';
-      }
+      syncMobileWorkspaceSheetClass();
       if (map) {
         map.invalidateSize({ animate: false });
       }
@@ -2087,14 +2184,10 @@
     if (sidebarCloseBtn) {
       sidebarCloseBtn.addEventListener('click', closeSidebar);
     }
-    if (sidebarToggle && sidebar) {
-      sidebarToggle.addEventListener('click', function () {
-        sidebar.classList.toggle('collapsed');
-        const isCollapsed = sidebar.classList.contains('collapsed');
-        this.querySelector('span').textContent = isCollapsed ? 'DETAILS' : 'HIDE';
-        setTimeout(() => map.invalidateSize(), 250);
-      });
-    }
+    window.addEventListener('resize', () => {
+      syncMobileWorkspaceSheetClass();
+      if (map) map.invalidateSize({ animate: false });
+    });
 
     // Force automatic cache-busted reload whenever a newer version deploys
     checkForAppUpdate();
