@@ -421,9 +421,34 @@ const MODE_FADE_MS = 220;
 const DEG2RAD = Math.PI / 180;
 const FOUR_PI = 4 * Math.PI;
 const LIVE_CHECK_MAINTENANCE = false;
-const CLIENT_VERSION = '2.23.0';
+const CLIENT_VERSION = '2.24.0';
 const CHUNK_BATCH_SIZE = 10;
 const CHUNK_MAX_CONCURRENCY = 2;
+const LIVE_DIRTY_STORAGE_KEY = 'starlink_live_dirty_until';
+
+function isLiveDirtyWindow(): boolean {
+  try {
+    const until = Number(sessionStorage.getItem(LIVE_DIRTY_STORAGE_KEY) || 0);
+    return Number.isFinite(until) && until > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function markLiveDirtyWindow(): void {
+  try {
+    sessionStorage.setItem(LIVE_DIRTY_STORAGE_KEY, String(Date.now() + 180000));
+  } catch {}
+}
+
+function getApiFetchInit(): RequestInit {
+  return isLiveDirtyWindow() ? { cache: 'no-store' } : {};
+}
+
+function appendDirtyBypassParam(url: string): string {
+  if (!isLiveDirtyWindow()) return url;
+  return url + (url.includes('?') ? '&' : '?') + `_ts=${Date.now()}`;
+}
 const STATUS_FROM_CODE = ['discounted', 'standard', 'congested', 'high_demand', 'sold_out'] as const;
 let lastTouchInteractionAt = 0;
 
@@ -1610,9 +1635,8 @@ async function fetchRegionalChunkKeys(rawKeys: string[]): Promise<boolean> {
 
   const ingestChunkBatch = async (batch: string[]): Promise<boolean> => {
     try {
-      const resp = await fetch(`${origin}/api/chunks?keys=${encodeURIComponent(batch.join(','))}`, {
-        cache: 'no-store'
-      });
+      const chunkUrl = appendDirtyBypassParam(`${origin}/api/chunks?keys=${encodeURIComponent(batch.join(','))}`);
+      const resp = await fetch(chunkUrl, getApiFetchInit());
       if (resp.ok) {
         const data = await resp.json();
         if (data && data.fallbackRequired) {
@@ -1715,7 +1739,8 @@ async function fetchPointDetailsFromEdge(cellKey: string, lat: number, lng: numb
     if (cellKey) params.set('h3', cellKey);
     if (Number.isFinite(lat)) params.set('lat', String(lat));
     if (Number.isFinite(lng)) params.set('lng', String(lng));
-    const resp = await fetch(`${origin}/api/point-details?${params.toString()}`, { cache: 'no-store' });
+    const detailsUrl = appendDirtyBypassParam(`${origin}/api/point-details?${params.toString()}`);
+    const resp = await fetch(detailsUrl, getApiFetchInit());
     if (!resp.ok) return null;
     const data = await resp.json();
     if (!data || !data.found) return null;
@@ -1729,7 +1754,8 @@ async function loadAllPointsFallback() {
   if (fallbackAllPointsLoaded) return;
   const origin = getWorkerOrigin();
   try {
-    const pResp = await fetch(`${origin}/api/points?format=compact&v=${CLIENT_VERSION}`, { cache: 'no-store' });
+    const ptsUrl = appendDirtyBypassParam(`${origin}/api/points?format=compact&v=${CLIENT_VERSION}`);
+    const pResp = await fetch(ptsUrl, getApiFetchInit());
     if (pResp.ok) {
       const data = await pResp.json();
       if (Array.isArray(data) && data.length > 0) {
@@ -1752,9 +1778,9 @@ async function loadAllPointsFallback() {
 
 async function fetchSurchargeData() {
   const origin = getWorkerOrigin();
-  const macroUrl = `${origin}/api/macro-hexes?v=${CLIENT_VERSION}`;
+  const macroUrl = appendDirtyBypassParam(`${origin}/api/macro-hexes?v=${CLIENT_VERSION}`);
   try {
-    const mResp = await fetch(macroUrl, { cache: 'no-store' }).catch(err => {
+    const mResp = await fetch(macroUrl, getApiFetchInit()).catch(err => {
       console.warn('Worker macro hexes fetch failed:', err);
       return null;
     });
@@ -2205,6 +2231,7 @@ async function triggerLiveWorkerCheck(lat: number, lng: number) {
         };
         inspectedLocation.value = updatedRecord;
 
+        markLiveDirtyWindow();
         const updatedCell = upsertIndexedPoint(updatedRecord, true, performance.now());
         if (updatedCell) inspectedLocation.value = { ...updatedCell, proximity_km: 0 };
         rebuildSurchargeArray();

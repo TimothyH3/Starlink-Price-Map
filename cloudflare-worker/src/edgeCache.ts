@@ -723,7 +723,7 @@ export async function getMacroHexesRawJson(
   const isDirty = m2.dirty === 1 || m3.dirty === 1 || m4.dirty === 1;
   const nowMs = Date.now();
   const ageMs = nowMs - Date.parse(m4.updated_at || '1970-01-01T00:00:00Z');
-  if (ctx && isDirty && ageMs > 120 * 1000 && (nowMs - lastMacroRebuildAttemptAt) > 120 * 1000) {
+  if (ctx && isDirty && ageMs > 15 * 60 * 1000 && (nowMs - lastMacroRebuildAttemptAt) > 15 * 60 * 1000) {
     lastMacroRebuildAttemptAt = nowMs;
     ctx.waitUntil(
       buildMacroSnapshotBundle(db, true).catch(err => console.warn('Background macro rebuild skipped:', err))
@@ -779,9 +779,31 @@ export async function getEdgePointDetails(
 }
 
 /**
- * Reads all sampled coordinates & timestamps from D1 for cron target discovery (0 external subrequests).
+ * Reads sampled coordinates & timestamps from D1 for cron target discovery, using a 6-hour cached
+ * snapshot row (`index:sample_points`) so cron ticks read 1 D1 row instead of scanning ~15k+ rows.
  */
 export async function readEdgeSampleIndex(db: D1Database): Promise<ExistingSamplePoint[]> {
+  try {
+    const cached = await db
+      .prepare(`SELECT payload, updated_at FROM chunk_cache WHERE cache_key = 'index:sample_points'`)
+      .first<{ payload: string; updated_at: string }>();
+    if (cached && cached.payload && cached.updated_at) {
+      const ageMs = Date.now() - Date.parse(cached.updated_at);
+      if (Number.isFinite(ageMs) && ageMs < 6 * 60 * 60 * 1000) {
+        const parsed = JSON.parse(cached.payload);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((item: any) =>
+            Array.isArray(item)
+              ? { lat: Number(item[0]), lng: Number(item[1]), sampled_at: String(item[2] || '') }
+              : item
+          );
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Cached sample index read skipped:', err);
+  }
+
   const PAGE = 10000;
   const rows: ExistingSamplePoint[] = [];
   for (let offset = 0; offset < 60000; offset += PAGE) {
@@ -793,6 +815,24 @@ export async function readEdgeSampleIndex(db: D1Database): Promise<ExistingSampl
     rows.push(...list);
     if (list.length < PAGE) break;
   }
+
+  if (rows.length > 0) {
+    try {
+      const compactPayload = JSON.stringify(
+        rows.map(r => [round4(Number(r.lat)), round4(Number(r.lng)), r.sampled_at])
+      );
+      await db
+        .prepare(
+          `INSERT INTO chunk_cache (cache_key, payload, dirty, updated_at) VALUES ('index:sample_points', ?, 0, ?) ` +
+          `ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload, dirty = 0, updated_at = excluded.updated_at`
+        )
+        .bind(compactPayload, new Date().toISOString())
+        .run();
+    } catch (err) {
+      console.warn('Cached sample index writeback skipped:', err);
+    }
+  }
+
   return rows;
 }
 
@@ -831,7 +871,8 @@ export async function createPointsStreamResponse(
   db: D1Database,
   compact: boolean,
   corsHeaders: Record<string, string>,
-  deltaByR5?: Map<string, NormalizedEdgeRow>
+  deltaByR5?: Map<string, NormalizedEdgeRow>,
+  cacheControlHeader: string = 'public, max-age=30, s-maxage=120'
 ): Promise<Response | null> {
   const countRow = await db.prepare(`SELECT COUNT(*) AS cnt FROM edge_points`).first<{ cnt: number }>();
   if ((!countRow || Number(countRow.cnt) === 0) && (!deltaByR5 || deltaByR5.size === 0)) {
@@ -941,7 +982,7 @@ export async function createPointsStreamResponse(
     headers: {
       ...corsHeaders,
       'Content-Type': 'application/json',
-      'Cache-Control': 'no-store'
+      'Cache-Control': cacheControlHeader
     }
   });
 }

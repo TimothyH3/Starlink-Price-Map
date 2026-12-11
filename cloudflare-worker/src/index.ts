@@ -26,7 +26,8 @@ import {
   createPointsStreamResponse,
   computeH3Hierarchy,
   normalizeEdgeRow,
-  NormalizedEdgeRow
+  NormalizedEdgeRow,
+  STATUS_CODES
 } from './edgeCache';
 
 import {
@@ -35,8 +36,15 @@ import {
   renderAnalyticsDashboardHtml
 } from './analytics';
 
-export const CLIENT_VERSION = '2.23.0';
+export const CLIENT_VERSION = '2.24.0';
 export const LIVE_CHECK_MAINTENANCE = false;
+
+function getCacheControlHeader(url: URL, sMaxAgeSec: number = 120): string {
+  if (url.searchParams.has('_ts') || url.searchParams.has('ts')) {
+    return 'no-store';
+  }
+  return `public, max-age=30, s-maxage=${sMaxAgeSec}`;
+}
 
 export interface Env {
   SUPABASE_URL: string;
@@ -387,9 +395,10 @@ export default {
 
         invalidateSupabaseDeltaCache();
 
-        let d1Synced = true;
+        const skipD1 = url.searchParams.get('skipD1') === '1' || (body as any)?.skipD1 === true;
+        let d1Synced = !skipD1;
         let d1Warning: string | undefined;
-        if (env.DB && savedRecords.length > 0) {
+        if (!skipD1 && env.DB && savedRecords.length > 0) {
           try {
             await upsertEdgePoints(env.DB, savedRecords, { markDirty: true });
           } catch (d1Err: any) {
@@ -684,10 +693,42 @@ export default {
     // Deliver all ingested nodes (from D1 edge cache + Supabase delta if newer, else Supabase)
     if (pathname === '/points' || pathname === '/api/points') {
       const compact = url.searchParams.get('format') === 'compact';
+      const cacheHeader = getCacheControlHeader(url, 120);
       if (env.DB) {
-        const delta = await getSupabaseDeltaOverlay(env, env.DB, supabaseKey);
-        const streamed = await createPointsStreamResponse(env.DB, compact, corsHeaders, delta.byR5);
-        if (streamed) return streamed;
+        try {
+          const delta = await getSupabaseDeltaOverlay(env, env.DB, supabaseKey);
+          const streamed = await createPointsStreamResponse(env.DB, compact, corsHeaders, delta.byR5, cacheHeader);
+          if (streamed) return streamed;
+        } catch (d1Err) {
+          console.warn('D1 /api/points read failed, falling back to Supabase:', d1Err);
+        }
+      }
+      if (compact) {
+        const res = await fetchPaginatedSupabaseRows<any>(
+          env,
+          supabaseKey,
+          'lat,lng,total_monthly_fee,monthly_service_fee,surcharge_amount,status',
+          45
+        );
+        const tuples = (res.rows || []).map(r => {
+          const lat = Math.round(Number(r.lat) * 10000) / 10000;
+          const lng = Math.round(Number(r.lng) * 10000) / 10000;
+          const fee = Number(r.total_monthly_fee ?? r.monthly_service_fee ?? (r.status === 'discounted' ? 55 : r.status === 'congested' ? 143 : 120));
+          const surcharge = Number(r.surcharge_amount) || 0;
+          const code = STATUS_CODES[r.status] ?? 1;
+          return [null, lat, lng, fee, surcharge, code];
+        });
+        return new Response(
+          JSON.stringify(tuples),
+          {
+            status: 200,
+            headers: {
+              ...corsHeaders,
+              'Content-Type': 'application/json',
+              'Cache-Control': cacheHeader
+            }
+          }
+        );
       }
       const points = await fetchPointsFromSupabase(env);
       return new Response(
@@ -697,43 +738,42 @@ export default {
           headers: {
             ...corsHeaders,
             'Content-Type': 'application/json',
-            'Cache-Control': 'no-store'
+            'Cache-Control': cacheHeader
           }
         }
       );
     }
 
-    // Deliver precalculated high-level Uber H3 macro hexagons (D1 edge snapshot first, else compute)
+    // Deliver precalculated high-level Uber H3 macro hexagons (D1 edge snapshot first, else client fallback)
     if (pathname === '/macro-hexes' || pathname === '/api/macro-hexes') {
       const resParam = url.searchParams.get('res');
+      const cacheHeader = getCacheControlHeader(url, 120);
       if (env.DB) {
-        const allowRefresh = url.searchParams.get('refresh') === '1' && await hasValidAdminAuth(request, env);
-        const rawMacroJson = await getMacroHexesRawJson(
-          env.DB,
-          resParam,
-          ctx,
-          allowRefresh
-        );
-        if (rawMacroJson) {
-          return new Response(rawMacroJson, {
-            status: 200,
-            headers: {
-              ...corsHeaders,
-              'Content-Type': 'application/json',
-              'Cache-Control': 'no-store'
-            }
-          });
+        try {
+          const allowRefresh = url.searchParams.get('refresh') === '1' && await hasValidAdminAuth(request, env);
+          const rawMacroJson = await getMacroHexesRawJson(
+            env.DB,
+            resParam,
+            ctx,
+            allowRefresh
+          );
+          if (rawMacroJson) {
+            return new Response(rawMacroJson, {
+              status: 200,
+              headers: {
+                ...corsHeaders,
+                'Content-Type': 'application/json',
+                'Cache-Control': cacheHeader
+              }
+            });
+          }
+        } catch (d1Err) {
+          console.warn('D1 /api/macro-hexes read failed, signaling client compact fallback:', d1Err);
         }
       }
 
-      const bundle = await getPrecalculatedMacroHexes(env);
-      let result: any = bundle;
-      if (resParam === '4') result = bundle.res4;
-      else if (resParam === '3') result = bundle.res3;
-      else if (resParam === '2') result = bundle.res2;
-
       return new Response(
-        JSON.stringify(result),
+        JSON.stringify({ res4: [], res3: [], res2: [], fallbackRequired: true }),
         {
           status: 200,
           headers: {
@@ -769,14 +809,14 @@ export default {
           headers: {
             ...corsHeaders,
             'Content-Type': 'application/json',
-            'Cache-Control': 'no-store'
+            'Cache-Control': getCacheControlHeader(url, 120)
           }
         });
       } catch (err) {
-        console.error('Regional chunks read error:', err);
+        console.warn('Regional chunks D1 read failed, signaling fallback:', err);
         return new Response(
-          JSON.stringify({ error: 'Failed to load regional chunks' }),
-          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          JSON.stringify({ format: 'tuple', chunks: {}, fallbackRequired: true }),
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
         );
       }
     }
@@ -790,38 +830,43 @@ export default {
       const lng = lngParam ? parseFloat(lngParam) : null;
       const cleanH3 = h3Param && /^[0-9a-f]{15}$/i.test(h3Param.trim()) ? h3Param.trim() : null;
       const targetH3 = cleanH3 || (lat !== null && lng !== null && Number.isFinite(lat) && Number.isFinite(lng) ? (computeH3Hierarchy(lat, lng)?.r5 || null) : null);
+      const cacheHeader = getCacheControlHeader(url, 120);
 
       if (env.DB) {
-        const [edgeRow, delta] = await Promise.all([
-          getEdgePointDetails(env.DB, targetH3, lat, lng),
-          getSupabaseDeltaOverlay(env, env.DB, supabaseKey)
-        ]);
-        const deltaRow = targetH3 ? delta.byR5.get(targetH3) : undefined;
-        if (deltaRow && (!edgeRow || Date.parse(deltaRow.sampled_at) >= Date.parse(edgeRow.sampled_at || ''))) {
-          return new Response(
-            JSON.stringify({ found: true, ...formatEdgePointFromNormalized(deltaRow) }),
-            {
-              status: 200,
-              headers: {
-                ...corsHeaders,
-                'Content-Type': 'application/json',
-                'Cache-Control': 'no-store'
+        try {
+          const [edgeRow, delta] = await Promise.all([
+            getEdgePointDetails(env.DB, targetH3, lat, lng),
+            getSupabaseDeltaOverlay(env, env.DB, supabaseKey)
+          ]);
+          const deltaRow = targetH3 ? delta.byR5.get(targetH3) : undefined;
+          if (deltaRow && (!edgeRow || Date.parse(deltaRow.sampled_at) >= Date.parse(edgeRow.sampled_at || ''))) {
+            return new Response(
+              JSON.stringify({ found: true, ...formatEdgePointFromNormalized(deltaRow) }),
+              {
+                status: 200,
+                headers: {
+                  ...corsHeaders,
+                  'Content-Type': 'application/json',
+                  'Cache-Control': cacheHeader
+                }
               }
-            }
-          );
-        }
-        if (edgeRow) {
-          return new Response(
-            JSON.stringify({ found: true, ...edgeRow }),
-            {
-              status: 200,
-              headers: {
-                ...corsHeaders,
-                'Content-Type': 'application/json',
-                'Cache-Control': 'no-store'
+            );
+          }
+          if (edgeRow) {
+            return new Response(
+              JSON.stringify({ found: true, ...edgeRow }),
+              {
+                status: 200,
+                headers: {
+                  ...corsHeaders,
+                  'Content-Type': 'application/json',
+                  'Cache-Control': cacheHeader
+                }
               }
-            }
-          );
+            );
+          }
+        } catch (d1Err) {
+          console.warn('D1 /api/point-details read failed, falling back to PostGIS:', d1Err);
         }
       }
 
@@ -1020,7 +1065,11 @@ async function runScheduledSampling(env: Env): Promise<{
   let subrequestsUsed = 0;
 
   if (env.DB) {
-    existingPoints = await readEdgeSampleIndex(env.DB);
+    try {
+      existingPoints = await readEdgeSampleIndex(env.DB);
+    } catch (d1Err) {
+      console.warn('[Cron Trigger] D1 sample index read failed, falling back to Supabase:', d1Err);
+    }
   }
 
   if (existingPoints.length === 0) {
@@ -1560,8 +1609,11 @@ let cachedDeltaState: {
   byR2: Map<string, NormalizedEdgeRow[]>;
 } | null = null;
 
+let cachedD1MaxState: { fetchedAt: number; maxTs: string } | null = null;
+
 function invalidateSupabaseDeltaCache(): void {
   cachedDeltaState = null;
+  cachedD1MaxState = null;
 }
 
 function formatEdgePointFromNormalized(norm: NormalizedEdgeRow): any {
@@ -1600,12 +1652,18 @@ async function getSupabaseDeltaOverlay(
   if (!env.SUPABASE_URL || !apiKey) return empty;
 
   try {
-    const maxRow = await db.prepare('SELECT MAX(sampled_at) AS max_ts FROM edge_points').first<{ max_ts: string | null }>();
-    const d1MaxTs = maxRow?.max_ts || '';
+    const nowMs = Date.now();
+    let d1MaxTs = '';
+    if (cachedD1MaxState && (nowMs - cachedD1MaxState.fetchedAt) < 30_000) {
+      d1MaxTs = cachedD1MaxState.maxTs;
+    } else {
+      const maxRow = await db.prepare('SELECT MAX(sampled_at) AS max_ts FROM edge_points').first<{ max_ts: string | null }>();
+      d1MaxTs = maxRow?.max_ts || '';
+      cachedD1MaxState = { fetchedAt: nowMs, maxTs: d1MaxTs };
+    }
     if (!d1MaxTs) return empty;
 
-    const nowMs = Date.now();
-    if (cachedDeltaState && cachedDeltaState.d1MaxTs === d1MaxTs && (nowMs - cachedDeltaState.fetchedAt) < 10_000) {
+    if (cachedDeltaState && cachedDeltaState.d1MaxTs === d1MaxTs && (nowMs - cachedDeltaState.fetchedAt) < 15_000) {
       return { byR5: cachedDeltaState.byR5, byR2: cachedDeltaState.byR2 };
     }
 

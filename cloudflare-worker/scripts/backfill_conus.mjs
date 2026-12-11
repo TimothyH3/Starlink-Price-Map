@@ -94,6 +94,7 @@ Options:
   --worker-url <url>      Cloudflare Worker base URL
   --state-file <path>     JSON state/skip file path
   --limit <n>             Max cells to queue in this run
+  --skip-d1               Write only to Supabase during ingest (skip per-batch D1 mirror)
   --dry-run               Probe without posting to /api/ingest
   --help                  Show this help message
 `);
@@ -111,6 +112,7 @@ function parseArgs(argv) {
     adminKey: process.env.ADMIN_API_KEY || '',
     stateFile: DEFAULT_STATE_FILE,
     limit: Infinity,
+    skipD1: false,
     dryRun: false,
     help: false
   };
@@ -128,6 +130,7 @@ function parseArgs(argv) {
     else if (a === '--worker-url' && next !== undefined) { opts.workerUrl = next.replace(/\/$/, ''); i++; }
     else if (a === '--state-file' && next !== undefined) { opts.stateFile = next; i++; }
     else if (a === '--limit' && next !== undefined) { opts.limit = Math.max(1, Number(next)); i++; }
+    else if (a === '--skip-d1') { opts.skipD1 = true; }
     else if (a === '--dry-run') { opts.dryRun = true; }
   }
   return opts;
@@ -616,7 +619,7 @@ async function probeStarlinkDirect(target, rateCtrl) {
   };
 }
 
-async function flushIngestBatch(workerUrl, records, dryRun, adminKey) {
+async function flushIngestBatch(workerUrl, records, dryRun, adminKey, skipD1 = false) {
   if (records.length === 0) return { saved: 0, errors: [] };
   if (dryRun) return { saved: records.length, errors: [] };
 
@@ -625,7 +628,8 @@ async function flushIngestBatch(workerUrl, records, dryRun, adminKey) {
     headers['Authorization'] = `Bearer ${adminKey}`;
   }
 
-  const resp = await fetch(`${workerUrl}/api/ingest`, {
+  const ingestUrl = skipD1 ? `${workerUrl}/api/ingest?skipD1=1` : `${workerUrl}/api/ingest`;
+  const resp = await fetch(ingestUrl, {
     method: 'POST',
     headers,
     body: JSON.stringify(records),
@@ -740,7 +744,7 @@ async function main() {
 
     flushChain = flushChain.then(async () => {
       try {
-        const res = await flushIngestBatch(opts.workerUrl, batch, opts.dryRun, opts.adminKey);
+        const res = await flushIngestBatch(opts.workerUrl, batch, opts.dryRun, opts.adminKey, opts.skipD1);
         stats.savedTotal += res.saved;
         stats.ingestErrors += res.errors.length;
         if (res.errors.length > 0) {

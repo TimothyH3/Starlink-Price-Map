@@ -89,9 +89,34 @@
   const DEG2RAD = Math.PI / 180;
   const FOUR_PI = 4 * Math.PI;
   const LIVE_CHECK_MAINTENANCE = false;
-  const CLIENT_VERSION = '2.23.0';
+  const CLIENT_VERSION = '2.24.0';
   const CHUNK_BATCH_SIZE = 10;
   const CHUNK_MAX_CONCURRENCY = 2;
+  const LIVE_DIRTY_STORAGE_KEY = 'starlink_live_dirty_until';
+
+  function isLiveDirtyWindow() {
+    try {
+      const until = Number(sessionStorage.getItem(LIVE_DIRTY_STORAGE_KEY) || 0);
+      return Number.isFinite(until) && until > Date.now();
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function markLiveDirtyWindow() {
+    try {
+      sessionStorage.setItem(LIVE_DIRTY_STORAGE_KEY, String(Date.now() + 180000));
+    } catch (e) {}
+  }
+
+  function getApiFetchInit() {
+    return isLiveDirtyWindow() ? { cache: 'no-store' } : {};
+  }
+
+  function appendDirtyBypassParam(url) {
+    if (!isLiveDirtyWindow()) return url;
+    return url + (url.includes('?') ? '&' : '?') + `_ts=${Date.now()}`;
+  }
   let lastTouchInteractionAt = 0;
   let isMobileDetailsExpanded = false;
 
@@ -1334,9 +1359,8 @@
 
     const ingestChunkBatch = async (batch) => {
       try {
-        const resp = await fetch(`${origin}/api/chunks?keys=${encodeURIComponent(batch.join(','))}`, {
-          cache: 'no-store'
-        });
+        const chunkUrl = appendDirtyBypassParam(`${origin}/api/chunks?keys=${encodeURIComponent(batch.join(','))}`);
+        const resp = await fetch(chunkUrl, getApiFetchInit());
         if (resp.ok) {
           const data = await resp.json();
           if (data && data.fallbackRequired) {
@@ -1440,7 +1464,8 @@
       if (cellKey) params.set('h3', cellKey);
       if (Number.isFinite(lat)) params.set('lat', String(lat));
       if (Number.isFinite(lng)) params.set('lng', String(lng));
-      const resp = await fetch(`${origin}/api/point-details?${params.toString()}`, { cache: 'no-store' });
+      const detailsUrl = appendDirtyBypassParam(`${origin}/api/point-details?${params.toString()}`);
+      const resp = await fetch(detailsUrl, getApiFetchInit());
       if (!resp.ok) return null;
       const data = await resp.json();
       if (!data || !data.found) return null;
@@ -1454,7 +1479,8 @@
     if (fallbackAllPointsLoaded) return;
     const origin = getWorkerOrigin();
     try {
-      const pResp = await fetch(`${origin}/api/points?format=compact&v=${CLIENT_VERSION}`, { cache: 'no-store' });
+      const ptsUrl = appendDirtyBypassParam(`${origin}/api/points?format=compact&v=${CLIENT_VERSION}`);
+      const pResp = await fetch(ptsUrl, getApiFetchInit());
       if (pResp.ok) {
         const data = await pResp.json();
         if (Array.isArray(data) && data.length > 0) {
@@ -1484,9 +1510,9 @@
   // Load Data from precalculated D1 edge macro layer first; stream regional chunks at zoom >= 6
   async function loadData() {
     const origin = getWorkerOrigin();
-    const macroUrl = `${origin}/api/macro-hexes?v=${CLIENT_VERSION}`;
+    const macroUrl = appendDirtyBypassParam(`${origin}/api/macro-hexes?v=${CLIENT_VERSION}`);
     try {
-      const mResp = await fetch(macroUrl, { cache: 'no-store' }).catch(err => {
+      const mResp = await fetch(macroUrl, getApiFetchInit()).catch(err => {
         console.warn('Worker macro hexes fetch failed:', err);
         return null;
       });
@@ -2059,7 +2085,8 @@
             isUnsampled: false
           };
 
-          // Update O(1) indexed cache & stats
+          // Persist dirty bypass window for reloads and update O(1) indexed cache & stats
+          markLiveDirtyWindow();
           const updatedCell = upsertIndexedPoint(updated, true, performance.now());
           rebuildSurchargePointsArray();
           updateStats();
